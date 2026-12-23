@@ -1,0 +1,1032 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>IKECodespace — AI Coding &amp; Research Workspace</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <style>
+    :root {
+      --c-canvas: 0 0 0;
+      --c-panel: 10 10 10;
+      --c-raised: 20 20 20;
+      --c-hairline: 36 36 36;
+      --c-text: 237 237 237;
+      --c-muted: 138 138 138;
+      --c-primary: 255 255 255;
+      --c-on-primary: 0 0 0;
+      --c-agent-active: 76 141 255;
+      --c-agent-container: 0 46 106;
+      --c-on-agent-container: 216 226 255;
+      --c-focus-ring: 76 141 255;
+      --c-success: 33 196 93;
+      --c-warning: 238 152 0;
+      --c-error: 255 84 81;
+      --modal-shadow: 0 24px 48px rgba(0, 0, 0, 0.75);
+    }
+    html.theme-light {
+      --c-canvas: 250 250 250;
+      --c-panel: 255 255 255;
+      --c-raised: 244 244 245;
+      --c-hairline: 229 229 229;
+      --c-text: 10 10 10;
+      --c-muted: 102 102 102;
+      --c-primary: 10 10 10;
+      --c-on-primary: 255 255 255;
+      --c-agent-active: 37 99 235;
+      --c-agent-container: 219 234 254;
+      --c-on-agent-container: 30 58 138;
+      --c-focus-ring: 76 141 255;
+      --c-success: 21 128 61;
+      --c-warning: 180 83 9;
+      --c-error: 185 28 28;
+      --modal-shadow: 0 24px 48px rgba(0, 0, 0, 0.14);
+    }
+    .material-symbols-outlined {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+    [hidden] { display: none !important; }
+  </style>
+  <script id="tailwind-config">
+    globalThis.tailwind = globalThis.tailwind || {};
+    globalThis.tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            'canvas': 'rgb(var(--c-canvas) / <alpha-value>)',
+            'panel': 'rgb(var(--c-panel) / <alpha-value>)',
+            'raised': 'rgb(var(--c-raised) / <alpha-value>)',
+            'hairline': 'rgb(var(--c-hairline) / <alpha-value>)',
+            'text': 'rgb(var(--c-text) / <alpha-value>)',
+            'muted': 'rgb(var(--c-muted) / <alpha-value>)',
+            'primary': 'rgb(var(--c-primary) / <alpha-value>)',
+            'on-primary': 'rgb(var(--c-on-primary) / <alpha-value>)',
+            'agent-active': 'rgb(var(--c-agent-active) / <alpha-value>)',
+            'agent-container': 'rgb(var(--c-agent-container) / <alpha-value>)',
+            'on-agent-container': 'rgb(var(--c-on-agent-container) / <alpha-value>)',
+            'focus-ring': 'rgb(var(--c-focus-ring) / <alpha-value>)',
+            'success': 'rgb(var(--c-success) / <alpha-value>)',
+            'warning': 'rgb(var(--c-warning) / <alpha-value>)',
+            'error': 'rgb(var(--c-error) / <alpha-value>)',
+            'code-bg': '#000000',
+            'code-text': '#EDEDED',
+            'code-primary': '#FFFFFF',
+            'code-muted': '#8A8A8A',
+            'code-hairline': '#242424',
+            'code-warning': '#EE9800',
+            'code-success': '#21C45D',
+            'code-error': '#FF5451',
+          },
+          borderRadius: {
+            'none': '0px',
+            'sm': '4px',
+            'DEFAULT': '8px',
+            'md': '8px',
+            'lg': '12px',
+            'full': '9999px',
+          },
+          spacing: {
+            'gutter-xs': '4px',
+            'gutter-sm': '8px',
+            'gutter-md': '16px',
+            'gutter-lg': '24px',
+            'gutter-xl': '32px',
+            'header-height': '56px',
+          },
+          fontFamily: {
+            'display': ['"Plus Jakarta Sans"', 'sans-serif'],
+            'headline': ['"Plus Jakarta Sans"', 'sans-serif'],
+            'title': ['"Plus Jakarta Sans"', 'sans-serif'],
+            'body': ['"Plus Jakarta Sans"', 'sans-serif'],
+            'label': ['"Plus Jakarta Sans"', 'sans-serif'],
+            'code': ['"IBM Plex Mono"', 'monospace'],
+          },
+          fontSize: {
+            'headline-lg': ['28px', { lineHeight: '34px', letterSpacing: '-0.4px', fontWeight: '600' }],
+            'headline-md': ['22px', { lineHeight: '28px', letterSpacing: '-0.25px', fontWeight: '600' }],
+            'title-lg': ['18px', { lineHeight: '24px', letterSpacing: '-0.1px', fontWeight: '600' }],
+            'title-md': ['15px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '500' }],
+            'body-lg': ['15px', { lineHeight: '23px', letterSpacing: '0px', fontWeight: '400' }],
+            'body-md': ['14px', { lineHeight: '21px', letterSpacing: '0px', fontWeight: '400' }],
+            'label-lg': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '500' }],
+            'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0.1px', fontWeight: '500' }],
+            'code-md': ['13px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+            'code-sm': ['12px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
+          },
+          transitionDuration: {
+            'state-change': '100ms',
+          },
+          transitionTimingFunction: {
+            'state-change': 'ease-out',
+          },
+        },
+      },
+    };
+  </script>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+</head>
+<body class="bg-canvas text-text font-body antialiased selection:bg-agent-container selection:text-on-agent-container">
+  <div class="h-[1024px] flex flex-col bg-canvas text-text overflow-hidden" data-stitch-vh="h-[1024px]===h-screen">
+    <!-- Desktop 56px Single-Row Header -->
+    <header class="hidden md:grid h-header-height shrink-0 bg-canvas border-b border-hairline px-gutter-lg grid-cols-[1fr_auto_1fr] items-center">
+      <div class="flex items-center gap-2.5 justify-self-start">
+        <button type="button" data-nav-target="workspace" class="inline-flex items-center gap-2.5 rounded text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true" class="shrink-0">
+            <ellipse cx="12" cy="12" rx="10" ry="4.5" transform="rotate(-24 12 12)" stroke="currentColor" stroke-width="1.25"></ellipse>
+            <circle cx="12" cy="12" r="3" fill="currentColor"></circle>
+            <circle cx="19.5" cy="8.5" r="1.5" fill="currentColor"></circle>
+          </svg>
+          <span class="font-title text-title-md text-primary tracking-tight">IKECodespace</span>
+        </button>
+      </div>
+
+      <nav aria-label="Primary navigation" class="justify-self-center h-full">
+        <div role="tablist" aria-label="Workspace sections" class="flex items-center gap-6 h-full">
+          <button type="button" role="tab" data-nav-target="workspace" aria-selected="true" class="nav-tab h-full inline-flex items-center font-label text-label-lg text-primary border-b-2 border-primary transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">Workspace</button>
+          <button type="button" role="tab" data-nav-target="agents" aria-selected="false" class="nav-tab h-full inline-flex items-center font-label text-label-lg text-muted border-b-2 border-transparent hover:text-text transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">Agents</button>
+          <button type="button" role="tab" data-nav-target="skills" aria-selected="false" class="nav-tab h-full inline-flex items-center font-label text-label-lg text-muted border-b-2 border-transparent hover:text-text transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">Skills</button>
+          <button type="button" role="tab" data-nav-target="connectors" aria-selected="false" class="nav-tab h-full inline-flex items-center font-label text-label-lg text-muted border-b-2 border-transparent hover:text-text transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">Connectors</button>
+          <button type="button" role="tab" data-nav-target="live-feed" aria-selected="false" class="nav-tab h-full inline-flex items-center font-label text-label-lg text-muted border-b-2 border-transparent hover:text-text transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">Live Feed</button>
+        </div>
+      </nav>
+
+      <div class="justify-self-end flex items-center gap-2">
+        <button type="button" data-open-modal="settings-modal" aria-label="Model &amp; appearance settings" title="Settings" class="w-9 h-9 rounded bg-panel border border-hairline text-muted hover:text-text hover:bg-raised inline-flex items-center justify-center transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">tune</span>
+        </button>
+        <button type="button" data-open-modal="new-run-modal" class="inline-flex items-center justify-center gap-1.5 h-9 px-4 rounded bg-primary text-on-primary font-label text-label-lg transition-colors duration-state-change hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">+ New run</button>
+      </div>
+    </header>
+
+    <!-- Mobile Header -->
+    <header class="md:hidden shrink-0 bg-canvas border-b border-hairline">
+      <div class="h-14 px-4 flex items-center justify-between gap-2">
+        <button type="button" data-nav-target="workspace" class="inline-flex items-center gap-2 rounded text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true" class="shrink-0">
+            <ellipse cx="12" cy="12" rx="10" ry="4.5" transform="rotate(-24 12 12)" stroke="currentColor" stroke-width="1.25"></ellipse>
+            <circle cx="12" cy="12" r="3" fill="currentColor"></circle>
+            <circle cx="19.5" cy="8.5" r="1.5" fill="currentColor"></circle>
+          </svg>
+          <span class="font-title text-title-md text-primary tracking-tight">IKECodespace</span>
+        </button>
+        <div class="flex items-center gap-1.5">
+          <button type="button" data-open-modal="settings-modal" aria-label="Settings" class="min-w-[44px] min-h-[44px] rounded bg-panel border border-hairline text-muted hover:text-text inline-flex items-center justify-center">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">tune</span>
+          </button>
+          <button type="button" data-open-modal="new-run-modal" class="inline-flex items-center justify-center min-h-[44px] px-3.5 rounded bg-primary text-on-primary font-label text-label-lg">+ New run</button>
+        </div>
+      </div>
+      <nav aria-label="Mobile navigation" class="px-4 flex items-center gap-5 overflow-x-auto border-t border-hairline">
+        <button type="button" data-nav-target="workspace" aria-selected="true" class="nav-tab min-h-[44px] shrink-0 inline-flex items-center font-label text-label-md text-primary border-b-2 border-primary">Workspace</button>
+        <button type="button" data-nav-target="agents" aria-selected="false" class="nav-tab min-h-[44px] shrink-0 inline-flex items-center font-label text-label-md text-muted border-b-2 border-transparent">Agents</button>
+        <button type="button" data-nav-target="skills" aria-selected="false" class="nav-tab min-h-[44px] shrink-0 inline-flex items-center font-label text-label-md text-muted border-b-2 border-transparent">Skills</button>
+        <button type="button" data-nav-target="connectors" aria-selected="false" class="nav-tab min-h-[44px] shrink-0 inline-flex items-center font-label text-label-md text-muted border-b-2 border-transparent">Connectors</button>
+        <button type="button" data-nav-target="live-feed" aria-selected="false" class="nav-tab min-h-[44px] shrink-0 inline-flex items-center font-label text-label-md text-muted border-b-2 border-transparent">Live Feed</button>
+      </nav>
+    </header>
+
+    <!-- VIEW 1: WORKSPACE -->
+    <main id="view-workspace" class="app-view flex-1 flex flex-col lg:flex-row min-h-0 bg-canvas">
+      <!-- Left Column (220px): Files & Reports -->
+      <aside id="ws-left-pane" aria-label="File explorer" class="hidden lg:flex w-full lg:w-[220px] shrink-0 bg-panel flex-col justify-between min-h-0 border-r border-hairline">
+        <div class="flex flex-col min-h-0 overflow-y-auto">
+          <div class="h-12 px-gutter-md border-b border-hairline flex items-center justify-between shrink-0">
+            <span class="font-label text-label-md text-muted">Files</span>
+            <div class="flex items-center gap-1">
+              <button type="button" id="btn-new-file" aria-label="New file" title="New file" class="w-7 h-7 inline-flex items-center justify-center rounded text-muted hover:text-text hover:bg-raised">
+                <span class="material-symbols-outlined text-[16px]" aria-hidden="true">note_add</span>
+              </button>
+              <button type="button" id="btn-upload-file" aria-label="Upload file" title="Upload" class="w-7 h-7 inline-flex items-center justify-center rounded text-muted hover:text-text hover:bg-raised">
+                <span class="material-symbols-outlined text-[16px]" aria-hidden="true">upload_file</span>
+              </button>
+              <button type="button" id="btn-reset-ws" aria-label="Reset workspace" title="Reset" class="w-7 h-7 inline-flex items-center justify-center rounded text-muted hover:text-text hover:bg-raised">
+                <span class="material-symbols-outlined text-[16px]" aria-hidden="true">restart_alt</span>
+              </button>
+            </div>
+          </div>
+          <ul id="file-list" class="p-gutter-sm flex flex-col gap-0.5"></ul>
+        </div>
+
+        <div class="border-t border-hairline shrink-0">
+          <div class="px-gutter-md py-2.5 border-b border-hairline flex items-center justify-between">
+            <span class="font-label text-label-md text-muted">Reports</span>
+            <span class="font-code text-code-sm text-muted tabular-nums">2</span>
+          </div>
+          <ul class="p-gutter-sm flex flex-col gap-0.5">
+            <li>
+              <button type="button" data-open-artifact="architecture_audit.pdf" class="w-full px-2.5 py-2 rounded flex items-center gap-2 text-left text-muted hover:text-text hover:bg-raised">
+                <span class="material-symbols-outlined text-[16px] shrink-0" aria-hidden="true">picture_as_pdf</span>
+                <span class="font-code text-code-sm truncate">architecture_audit.pdf</span>
+              </button>
+            </li>
+            <li>
+              <button type="button" data-open-artifact="hn_top10_summary.pdf" class="w-full px-2.5 py-2 rounded flex items-center gap-2 text-left text-muted hover:text-text hover:bg-raised">
+                <span class="material-symbols-outlined text-[16px] shrink-0" aria-hidden="true">picture_as_pdf</span>
+                <span class="font-code text-code-sm truncate">hn_top10_summary.pdf</span>
+              </button>
+            </li>
+          </ul>
+        </div>
+      </aside>
+
+      <!-- Center Column: Segmented Switch + Toolbar + Always-Black Code Editor / Preview / Artifact -->
+      <section id="ws-center-pane" aria-label="Editor and preview" class="flex-1 min-w-0 bg-canvas flex flex-col min-h-0 border-r border-hairline">
+        <div class="h-12 shrink-0 px-gutter-md bg-panel border-b border-hairline flex items-center justify-between gap-3">
+          <div class="flex items-center gap-3 min-w-0">
+            <div role="tablist" aria-label="Center view mode" class="inline-flex items-center p-0.5 bg-canvas border border-hairline rounded">
+              <button type="button" role="tab" data-center-mode="code" aria-selected="true" class="center-tab px-3 py-1 rounded-sm bg-raised text-text font-label text-label-md">Code</button>
+              <button type="button" role="tab" data-center-mode="preview" aria-selected="false" class="center-tab px-3 py-1 rounded-sm text-muted hover:text-text font-label text-label-md">Preview</button>
+              <button type="button" role="tab" data-center-mode="artifact" aria-selected="false" class="center-tab px-3 py-1 rounded-sm text-muted hover:text-text font-label text-label-md">Artifact</button>
+            </div>
+            <div class="hidden sm:flex items-center gap-2 min-w-0">
+              <span id="active-filename" class="font-code text-code-md text-text truncate">app.js</span>
+              <span id="unsaved-marker" class="font-label text-label-md text-warning">Unsaved</span>
+            </div>
+          </div>
+
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button type="button" id="btn-save" class="h-8 px-2.5 rounded bg-raised border border-hairline text-text font-label text-label-md inline-flex items-center gap-1.5 hover:bg-panel">
+              <span class="material-symbols-outlined text-[15px]" aria-hidden="true">save</span>
+              <span>Save</span>
+            </button>
+            <button type="button" id="btn-copy" class="h-8 px-2.5 rounded text-muted font-label text-label-md inline-flex items-center gap-1.5 hover:text-text hover:bg-raised">
+              <span class="material-symbols-outlined text-[15px]" aria-hidden="true">content_copy</span>
+              <span class="hidden sm:inline">Copy</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Always-Black Code Editor -->
+        <div id="center-code" class="flex-1 bg-code-bg text-code-text overflow-auto p-gutter-md font-code text-code-md">
+          <div class="grid grid-cols-[40px_1fr] gap-4 leading-6">
+            <div id="code-line-numbers" aria-hidden="true" class="select-none text-right text-code-muted font-code text-code-sm tabular-nums flex flex-col"></div>
+            <pre class="font-code text-code-md text-code-text overflow-x-auto"><code id="code-content"></code></pre>
+          </div>
+        </div>
+
+        <!-- Live Preview -->
+        <div id="center-preview" hidden class="flex-1 bg-canvas overflow-auto p-gutter-lg">
+          <div class="max-w-2xl mx-auto bg-panel border border-hairline rounded p-gutter-lg flex flex-col gap-4">
+            <div class="flex items-center justify-between border-b border-hairline pb-3">
+              <span class="font-title text-title-md text-text">Abortable Run Controller</span>
+              <span class="font-code text-code-sm text-success">Ready</span>
+            </div>
+            <p class="font-body text-body-md text-muted">Rendered preview of <code class="font-code text-code-sm text-text">index.html</code> wired to <code class="font-code text-code-sm text-text">runWorkspaceTask()</code>.</p>
+            <div class="flex items-center gap-3">
+              <button type="button" id="preview-test-btn" class="h-9 px-4 rounded bg-primary text-on-primary font-label text-label-lg">Test AbortController</button>
+              <span id="preview-status" class="font-code text-code-sm text-muted">Idle</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- PDF Artifact Viewer -->
+        <div id="center-artifact" hidden class="flex-1 bg-canvas overflow-auto p-gutter-lg">
+          <div class="max-w-2xl mx-auto bg-panel border border-hairline rounded p-gutter-lg flex flex-col gap-4">
+            <div class="flex items-center justify-between border-b border-hairline pb-3">
+              <div class="flex items-center gap-2">
+                <span class="material-symbols-outlined text-[18px] text-muted" aria-hidden="true">picture_as_pdf</span>
+                <span id="artifact-title" class="font-code text-code-md text-text">architecture_audit.pdf</span>
+              </div>
+              <span class="font-code text-code-sm text-muted tabular-nums">184 KB · 4 pages</span>
+            </div>
+            <h2 class="font-title text-title-lg text-text">Workspace Architecture &amp; Signal Audit</h2>
+            <p class="font-body text-body-md text-muted">Generated by Coding Agent + Research Agent. Verified abort signal propagation across <code class="font-code text-code-sm text-text">/api/runs</code> and hairline token parity across 32 views.</p>
+            <div class="border border-hairline rounded p-3 bg-raised flex flex-col gap-1.5">
+              <span class="font-label text-label-md text-text">Key findings</span>
+              <span class="font-body text-body-md text-muted">• AbortController cleanly cancels in-flight fetch streams without orphan listeners.</span>
+              <span class="font-body text-body-md text-muted">• Tabular monospace counters remain aligned across desktop and mobile viewports.</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Column (420px): Agent / Trace / History -->
+      <aside id="ws-right-pane" aria-label="Agent workspace" class="hidden lg:flex w-full lg:w-[420px] shrink-0 bg-panel flex-col min-h-0">
+        <div class="h-12 shrink-0 px-gutter-md border-b border-hairline flex items-center justify-between">
+          <div role="tablist" aria-label="Agent panel views" class="flex items-center gap-5 h-full">
+            <button type="button" role="tab" data-right-tab="agent" aria-selected="true" class="right-tab h-full inline-flex items-center font-label text-label-md text-primary border-b-2 border-primary">Agent</button>
+            <button type="button" role="tab" data-right-tab="trace" aria-selected="false" class="right-tab h-full inline-flex items-center font-label text-label-md text-muted border-b-2 border-transparent hover:text-text">Trace</button>
+            <button type="button" role="tab" data-right-tab="history" aria-selected="false" class="right-tab h-full inline-flex items-center font-label text-label-md text-muted border-b-2 border-transparent hover:text-text">History</button>
+          </div>
+          <div class="flex items-center gap-1">
+            <button type="button" id="btn-new-chat" aria-label="New chat" title="New chat" class="w-8 h-8 rounded inline-flex items-center justify-center text-muted hover:text-text hover:bg-raised">
+              <span class="material-symbols-outlined text-[16px]" aria-hidden="true">add_comment</span>
+            </button>
+            <button type="button" data-open-modal="settings-modal" aria-label="Model settings" title="Settings" class="w-8 h-8 rounded inline-flex items-center justify-center text-muted hover:text-text hover:bg-raised">
+              <span class="material-symbols-outlined text-[16px]" aria-hidden="true">tune</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Right: Agent Chat -->
+        <div id="right-agent" class="flex-1 overflow-y-auto p-gutter-md flex flex-col gap-4 min-h-0">
+          <div class="self-end max-w-[88%] bg-raised border border-hairline rounded px-3.5 py-2.5">
+            <p class="font-body text-body-md text-text">Add an abortable run controller to app.js, update the layout styles, and generate an architecture audit PDF.</p>
+          </div>
+
+          <div class="flex flex-col gap-3">
+            <div class="flex items-center justify-between">
+              <span class="font-label text-label-md text-text">Coding Agent</span>
+              <span class="font-label text-label-md text-success">Completed</span>
+            </div>
+            <p class="font-body text-body-md text-muted">Updated <code class="font-code text-code-sm text-text bg-raised px-1.5 py-0.5 rounded-sm border border-hairline">runWorkspaceTask</code> to wire an <code class="font-code text-code-sm text-text bg-raised px-1.5 py-0.5 rounded-sm border border-hairline">AbortController</code> and return an explicit <code class="font-code text-code-sm text-text bg-raised px-1.5 py-0.5 rounded-sm border border-hairline">abort()</code> handle.</p>
+            <div class="flex flex-wrap gap-1.5">
+              <button type="button" data-select-file="app.js" class="px-2 py-1 rounded bg-raised border border-hairline font-code text-code-sm text-text inline-flex items-center gap-1.5 hover:border-muted">
+                <span class="material-symbols-outlined text-[14px] text-success" aria-hidden="true">check_circle</span>
+                <span>app.js</span>
+              </button>
+              <button type="button" data-select-file="styles.css" class="px-2 py-1 rounded bg-raised border border-hairline font-code text-code-sm text-text inline-flex items-center gap-1.5 hover:border-muted">
+                <span class="material-symbols-outlined text-[14px] text-success" aria-hidden="true">check_circle</span>
+                <span>styles.css</span>
+              </button>
+              <button type="button" data-select-file="index.html" class="px-2 py-1 rounded bg-raised border border-hairline font-code text-code-sm text-text inline-flex items-center gap-1.5 hover:border-muted">
+                <span class="material-symbols-outlined text-[14px] text-success" aria-hidden="true">check_circle</span>
+                <span>index.html</span>
+              </button>
+            </div>
+            <button type="button" data-open-artifact="architecture_audit.pdf" class="w-full p-2.5 rounded bg-raised border border-hairline flex items-center justify-between text-left hover:border-muted">
+              <span class="flex items-center gap-2 min-w-0">
+                <span class="material-symbols-outlined text-[16px] text-muted" aria-hidden="true">picture_as_pdf</span>
+                <span class="font-code text-code-sm text-text truncate">architecture_audit.pdf</span>
+              </span>
+              <span class="font-code text-code-sm text-muted tabular-nums shrink-0">184 KB</span>
+            </button>
+          </div>
+          <div id="extra-chat-messages" class="flex flex-col gap-3"></div>
+        </div>
+
+        <!-- Right: Trace -->
+        <div id="right-trace" hidden class="flex-1 overflow-y-auto p-gutter-md flex flex-col gap-3 min-h-0">
+          <div class="p-3 rounded bg-raised border border-hairline flex items-center justify-between">
+            <span class="font-code text-code-sm text-text">1. read_file(app.js)</span>
+            <span class="font-code text-code-sm text-success tabular-nums">12 ms</span>
+          </div>
+          <div class="p-3 rounded bg-raised border border-hairline flex items-center justify-between">
+            <span class="font-code text-code-sm text-text">2. patch_file(app.js)</span>
+            <span class="font-code text-code-sm text-success tabular-nums">48 ms</span>
+          </div>
+          <div class="p-3 rounded bg-raised border border-hairline flex items-center justify-between">
+            <span class="font-code text-code-sm text-text">3. generate_pdf(architecture_audit)</span>
+            <span class="font-code text-code-sm text-success tabular-nums">410 ms</span>
+          </div>
+        </div>
+
+        <!-- Right: History -->
+        <div id="right-history" hidden class="flex-1 overflow-y-auto p-gutter-md flex flex-col gap-2 min-h-0">
+          <div class="p-3 rounded bg-raised border border-hairline flex flex-col gap-1">
+            <div class="flex items-center justify-between">
+              <span class="font-label text-label-md text-text">AbortController refactor</span>
+              <span class="font-code text-code-sm text-success">Completed</span>
+            </div>
+            <span class="font-code text-code-sm text-muted">Just now · Coding Agent</span>
+          </div>
+          <div class="p-3 rounded bg-canvas border border-hairline flex flex-col gap-1">
+            <div class="flex items-center justify-between">
+              <span class="font-label text-label-md text-text">HN top 10 summary</span>
+              <span class="font-code text-code-sm text-success">Completed</span>
+            </div>
+            <span class="font-code text-code-sm text-muted">18m ago · Research Agent</span>
+          </div>
+        </div>
+
+        <!-- Bottom Prompt Composer -->
+        <form id="ws-composer" class="p-gutter-md border-t border-hairline bg-panel flex flex-col gap-2.5 shrink-0">
+          <textarea id="ws-prompt-input" rows="2" placeholder="Describe a change, research task, or tool run..." class="w-full rounded bg-raised border border-hairline px-3 py-2 font-body text-body-md text-text placeholder:text-muted resize-none focus:outline-none focus:border-focus-ring focus:ring-1 focus:ring-focus-ring"></textarea>
+          <div class="flex items-center justify-between gap-2">
+            <button type="button" data-open-modal="settings-modal" class="font-code text-code-sm text-muted hover:text-text truncate text-left">
+              <span id="composer-model-label">gemini-helium</span> · 4 agents · 4 skills · 5 connectors
+            </button>
+            <button type="submit" class="h-8 px-4 rounded bg-primary text-on-primary font-label text-label-md hover:opacity-90 shrink-0">Run</button>
+          </div>
+        </form>
+      </aside>
+
+      <!-- Mobile Workspace Sub-bar -->
+      <nav aria-label="Workspace mobile panes" class="lg:hidden shrink-0 bg-panel border-t border-hairline grid grid-cols-3">
+        <button type="button" data-mobile-pane="files" class="ws-mobile-pane-btn min-h-[44px] font-label text-label-md text-muted border-t-2 border-transparent inline-flex items-center justify-center gap-1.5">
+          <span class="material-symbols-outlined text-[16px]" aria-hidden="true">folder</span>
+          <span>Files</span>
+        </button>
+        <button type="button" data-mobile-pane="editor" class="ws-mobile-pane-btn min-h-[44px] font-label text-label-md text-primary border-t-2 border-primary inline-flex items-center justify-center gap-1.5">
+          <span class="material-symbols-outlined text-[16px]" aria-hidden="true">code</span>
+          <span>Editor</span>
+        </button>
+        <button type="button" data-mobile-pane="agent" class="ws-mobile-pane-btn min-h-[44px] font-label text-label-md text-muted border-t-2 border-transparent inline-flex items-center justify-center gap-1.5">
+          <span class="material-symbols-outlined text-[16px]" aria-hidden="true">smart_toy</span>
+          <span>Agent</span>
+        </button>
+      </nav>
+    </main>
+
+    <!-- VIEW 2: AGENTS -->
+    <main id="view-agents" hidden class="app-view flex-1 flex flex-col md:flex-row min-h-0 bg-canvas overflow-y-auto">
+      <aside class="w-full md:w-[300px] shrink-0 bg-panel border-b md:border-b-0 md:border-r border-hairline flex flex-col">
+        <div class="h-14 px-gutter-md border-b border-hairline flex items-center justify-between">
+          <h1 class="font-title text-title-md text-text">Agents</h1>
+          <button type="button" id="btn-new-agent" class="h-8 px-3 rounded bg-primary text-on-primary font-label text-label-md">+ New agent</button>
+        </div>
+        <ul id="agents-list" class="p-gutter-sm flex flex-col gap-1"></ul>
+      </aside>
+      <section class="flex-1 p-gutter-lg overflow-y-auto">
+        <div class="max-w-2xl mx-auto flex flex-col gap-5">
+          <div class="flex items-center justify-between border-b border-hairline pb-4">
+            <div>
+              <h2 id="agent-editor-heading" class="font-headline text-headline-md text-text">Coding Agent</h2>
+              <p class="font-body text-body-md text-muted">Configure role, default model, and tool access.</p>
+            </div>
+            <button type="button" id="btn-save-agent" class="h-9 px-4 rounded bg-primary text-on-primary font-label text-label-lg">Save agent</button>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div class="flex flex-col gap-1.5">
+              <label for="agent-name-input" class="font-label text-label-md text-text">Name</label>
+              <input id="agent-name-input" type="text" class="h-9 px-3 rounded bg-panel border border-hairline font-body text-body-md text-text focus:outline-none focus:border-focus-ring focus:ring-1 focus:ring-focus-ring">
+            </div>
+            <div class="flex flex-col gap-1.5">
+              <label for="agent-model-input" class="font-label text-label-md text-text">Model</label>
+              <input id="agent-model-input" type="text" class="h-9 px-3 rounded bg-panel border border-hairline font-code text-code-sm text-text focus:outline-none focus:border-focus-ring focus:ring-1 focus:ring-focus-ring">
+            </div>
+          </div>
+          <div class="flex flex-col gap-1.5">
+            <label for="agent-prompt-input" class="font-label text-label-md text-text">System instructions</label>
+            <textarea id="agent-prompt-input" rows="5" class="p-3 rounded bg-panel border border-hairline font-body text-body-md text-text focus:outline-none focus:border-focus-ring focus:ring-1 focus:ring-focus-ring"></textarea>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- VIEW 3: SKILLS -->
+    <main id="view-skills" hidden class="app-view flex-1 flex flex-col md:flex-row min-h-0 bg-canvas overflow-y-auto">
+      <aside class="w-full md:w-[300px] shrink-0 bg-panel border-b md:border-b-0 md:border-r border-hairline flex flex-col">
+        <div class="h-14 px-gutter-md border-b border-hairline flex items-center justify-between">
+          <h1 class="font-title text-title-md text-text">Skills</h1>
+          <button type="button" id="btn-new-skill" class="h-8 px-3 rounded bg-primary text-on-primary font-label text-label-md">+ New skill</button>
+        </div>
+        <ul id="skills-list" class="p-gutter-sm flex flex-col gap-1"></ul>
+      </aside>
+      <section class="flex-1 p-gutter-lg overflow-y-auto">
+        <div class="max-w-2xl mx-auto flex flex-col gap-5">
+          <div class="flex items-center justify-between border-b border-hairline pb-4">
+            <div>
+              <h2 id="skill-editor-heading" class="font-headline text-headline-md text-text">Refactor &amp; PR</h2>
+              <p class="font-body text-body-md text-muted">Reusable workflow instructions invoked by agents.</p>
+            </div>
+            <button type="button" id="btn-save-skill" class="h-9 px-4 rounded bg-primary text-on-primary font-label text-label-lg">Save skill</button>
+          </div>
+          <div class="flex flex-col gap-1.5">
+            <label for="skill-name-input" class="font-label text-label-md text-text">Skill name</label>
+            <input id="skill-name-input" type="text" class="h-9 px-3 rounded bg-panel border border-hairline font-body text-body-md text-text focus:outline-none focus:border-focus-ring focus:ring-1 focus:ring-focus-ring">
+          </div>
+          <div class="flex flex-col gap-1.5">
+            <label for="skill-body-input" class="font-label text-label-md text-text">Workflow instructions</label>
+            <textarea id="skill-body-input" rows="6" class="p-3 rounded bg-panel border border-hairline font-body text-body-md text-text focus:outline-none focus:border-focus-ring focus:ring-1 focus:ring-focus-ring"></textarea>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- VIEW 4: CONNECTORS -->
+    <main id="view-connectors" hidden class="app-view flex-1 overflow-y-auto p-gutter-lg bg-canvas">
+      <div class="max-w-4xl mx-auto flex flex-col gap-6">
+        <div class="flex items-center justify-between border-b border-hairline pb-4">
+          <div>
+            <h1 class="font-headline text-headline-md text-text">Connectors</h1>
+            <p class="font-body text-body-md text-muted">Manage tool and data source connections available to workspace agents.</p>
+          </div>
+          <span class="font-code text-code-sm text-muted tabular-nums">5 configured</span>
+        </div>
+        <div id="connectors-grid" class="grid grid-cols-1 md:grid-cols-2 gap-4"></div>
+      </div>
+    </main>
+
+    <!-- VIEW 5: LIVE FEED -->
+    <main id="view-live-feed" hidden class="app-view flex-1 overflow-y-auto p-gutter-lg bg-canvas">
+      <div class="max-w-4xl mx-auto flex flex-col gap-5">
+        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-hairline pb-4">
+          <div>
+            <h1 class="font-headline text-headline-md text-text">Live Feed</h1>
+            <p class="font-body text-body-md text-muted">Real-time agent run stream across workspace repositories.</p>
+          </div>
+          <div role="tablist" aria-label="Filter runs" class="inline-flex items-center p-0.5 bg-panel border border-hairline rounded">
+            <button type="button" data-feed-filter="all" class="feed-filter-btn px-3 py-1 rounded-sm bg-raised text-text font-label text-label-md">All</button>
+            <button type="button" data-feed-filter="running" class="feed-filter-btn px-3 py-1 rounded-sm text-muted hover:text-text font-label text-label-md">Running</button>
+            <button type="button" data-feed-filter="completed" class="feed-filter-btn px-3 py-1 rounded-sm text-muted hover:text-text font-label text-label-md">Completed</button>
+            <button type="button" data-feed-filter="failed" class="feed-filter-btn px-3 py-1 rounded-sm text-muted hover:text-text font-label text-label-md">Failed</button>
+          </div>
+        </div>
+        <div id="live-feed-list" class="border border-hairline rounded divide-y divide-hairline bg-panel"></div>
+      </div>
+    </main>
+  </div>
+
+  <!-- MODAL 1: NEW RUN -->
+  <div id="new-run-modal" hidden class="app-modal fixed inset-0 bg-canvas/75 flex items-center justify-center p-gutter-md z-50">
+    <section role="dialog" aria-modal="true" aria-labelledby="new-run-title" style="box-shadow: var(--modal-shadow);" class="w-full max-w-xl bg-panel border border-hairline rounded flex flex-col overflow-hidden">
+      <header class="h-14 px-gutter-lg border-b border-hairline flex items-center justify-between">
+        <h2 id="new-run-title" class="font-title text-title-lg text-text">New run</h2>
+        <button type="button" data-close-modal="new-run-modal" aria-label="Close" class="w-8 h-8 rounded inline-flex items-center justify-center text-muted hover:text-text hover:bg-raised">
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
+        </button>
+      </header>
+      <form id="new-run-form" class="p-gutter-lg flex flex-col gap-4">
+        <div class="flex flex-col gap-1.5">
+          <label for="new-run-prompt" class="font-label text-label-md text-text">Prompt</label>
+          <textarea id="new-run-prompt" rows="3" placeholder="Describe what you want the agents to build or research..." class="p-3 rounded bg-canvas border border-hairline font-body text-body-md text-text placeholder:text-muted focus:outline-none focus:border-focus-ring focus:ring-1 focus:ring-focus-ring"></textarea>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div class="flex flex-col gap-1.5">
+            <label for="new-run-agent" class="font-label text-label-md text-text">Agent</label>
+            <select id="new-run-agent" class="h-9 px-3 rounded bg-canvas border border-hairline font-body text-body-md text-text">
+              <option>Coding Agent</option>
+              <option>Research Agent</option>
+              <option>Docs Agent</option>
+              <option>Data Agent</option>
+            </select>
+          </div>
+          <div class="flex flex-col gap-1.5">
+            <label for="new-run-skill" class="font-label text-label-md text-text">Skill</label>
+            <select id="new-run-skill" class="h-9 px-3 rounded bg-canvas border border-hairline font-body text-body-md text-text">
+              <option>Refactor &amp; PR</option>
+              <option>Web Research</option>
+              <option>PDF Report</option>
+              <option>Schema Audit</option>
+            </select>
+          </div>
+        </div>
+        <footer class="pt-3 border-t border-hairline flex items-center justify-end gap-2">
+          <button type="button" data-close-modal="new-run-modal" class="h-9 px-4 rounded bg-raised border border-hairline text-text font-label text-label-md">Cancel</button>
+          <button type="submit" class="h-9 px-4 rounded bg-primary text-on-primary font-label text-label-lg">Start run</button>
+        </footer>
+      </form>
+    </section>
+  </div>
+
+  <!-- MODAL 2: MODEL & APPEARANCE SETTINGS -->
+  <div id="settings-modal" hidden class="app-modal fixed inset-0 bg-canvas/75 flex items-center justify-center p-gutter-md z-50">
+    <section role="dialog" aria-modal="true" aria-labelledby="settings-title" style="box-shadow: var(--modal-shadow);" class="w-full max-w-xl max-h-[921px] bg-panel border border-hairline rounded flex flex-col overflow-hidden" data-stitch-vh="max-h-[921px]===max-h-[90vh]">
+      <header class="h-14 px-gutter-lg border-b border-hairline flex items-center justify-between shrink-0">
+        <h2 id="settings-title" class="font-title text-title-lg text-text">Model settings</h2>
+        <button type="button" data-close-modal="settings-modal" aria-label="Close" class="w-8 h-8 rounded inline-flex items-center justify-center text-muted hover:text-text hover:bg-raised">
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
+        </button>
+      </header>
+      <div class="p-gutter-lg overflow-y-auto flex flex-col gap-5">
+        <div class="flex flex-col gap-2">
+          <span class="font-label text-label-md text-muted">Free</span>
+          <div class="border border-hairline rounded divide-y divide-hairline bg-canvas">
+            <label class="px-4 py-2.5 flex items-center justify-between gap-3 cursor-pointer hover:bg-raised">
+              <span class="flex items-center gap-3"><input type="radio" name="model" value="gemini-helium" checked class="w-4 h-4 text-primary focus:ring-focus-ring"><span class="font-code text-code-md text-text">gemini-helium</span></span>
+              <span class="font-label text-label-md text-muted">Default</span>
+            </label>
+            <label class="px-4 py-2.5 flex items-center justify-between gap-3 cursor-pointer hover:bg-raised">
+              <span class="flex items-center gap-3"><input type="radio" name="model" value="gemini-3.5-flash-lite" class="w-4 h-4 text-primary focus:ring-focus-ring"><span class="font-code text-code-md text-text">gemini-3.5-flash-lite</span></span>
+              <span class="font-label text-label-md text-muted">Fast</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="flex flex-col gap-2">
+          <span class="font-label text-label-md text-muted">Paid key required</span>
+          <div class="border border-hairline rounded divide-y divide-hairline bg-canvas">
+            <label class="px-4 py-2.5 flex items-center gap-3 cursor-pointer hover:bg-raised"><input type="radio" name="model" value="gemini-4-hydrogen" class="w-4 h-4 text-primary focus:ring-focus-ring"><span class="font-code text-code-md text-text">gemini-4-hydrogen</span></label>
+            <label class="px-4 py-2.5 flex items-center gap-3 cursor-pointer hover:bg-raised"><input type="radio" name="model" value="gemini-4-argon" class="w-4 h-4 text-primary focus:ring-focus-ring"><span class="font-code text-code-md text-text">gemini-4-argon</span></label>
+            <label class="px-4 py-2.5 flex items-center justify-between gap-3 cursor-pointer hover:bg-raised">
+              <span class="flex items-center gap-3"><input type="radio" name="model" value="antigravity-preview-09-2026" class="w-4 h-4 text-primary focus:ring-focus-ring"><span class="font-code text-code-md text-text">antigravity-preview-09-2026</span></span>
+              <span class="font-label text-label-md text-warning">Disables custom sub-agents</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div class="flex flex-col gap-1.5">
+            <label for="custom-model-id" class="font-label text-label-md text-text">Custom model ID</label>
+            <input id="custom-model-id" type="text" placeholder="e.g. gemini-helium-exp" class="h-9 px-3 rounded bg-canvas border border-hairline font-code text-code-sm text-text placeholder:text-muted">
+          </div>
+          <div class="flex flex-col gap-1.5">
+            <span class="font-label text-label-md text-text">Reasoning</span>
+            <div role="radiogroup" aria-label="Reasoning level" class="grid grid-cols-4 p-0.5 bg-canvas border border-hairline rounded h-9">
+              <button type="button" data-reasoning="Auto" class="reasoning-btn rounded-sm bg-raised text-text font-label text-label-md">Auto</button>
+              <button type="button" data-reasoning="Low" class="reasoning-btn rounded-sm text-muted hover:text-text font-label text-label-md">Low</button>
+              <button type="button" data-reasoning="Medium" class="reasoning-btn rounded-sm text-muted hover:text-text font-label text-label-md">Med</button>
+              <button type="button" data-reasoning="High" class="reasoning-btn rounded-sm text-muted hover:text-text font-label text-label-md">High</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Live Appearance Toggle -->
+        <div class="pt-3 border-t border-hairline flex items-center justify-between gap-4">
+          <div class="flex flex-col">
+            <span class="font-body text-body-md text-text">Appearance</span>
+            <span class="font-label text-label-md text-muted">Code editor stays black in both themes</span>
+          </div>
+          <div role="radiogroup" aria-label="Appearance theme" class="inline-flex items-center p-0.5 bg-canvas border border-hairline rounded h-9 shrink-0">
+            <button type="button" data-theme-choice="dark" class="theme-btn h-full px-3 rounded-sm bg-raised text-text font-label text-label-md inline-flex items-center gap-1.5">
+              <span class="material-symbols-outlined text-[15px]" aria-hidden="true">dark_mode</span>
+              <span>Dark</span>
+            </button>
+            <button type="button" data-theme-choice="light" class="theme-btn h-full px-3 rounded-sm text-muted hover:text-text font-label text-label-md inline-flex items-center gap-1.5">
+              <span class="material-symbols-outlined text-[15px]" aria-hidden="true">light_mode</span>
+              <span>Light</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Install App Row -->
+        <div class="pt-3 border-t border-hairline flex items-center justify-between gap-4">
+          <div class="flex flex-col">
+            <span class="font-body text-body-md text-text">Installable web app</span>
+            <span class="font-label text-label-md text-muted">Run IKECodespace as a standalone window</span>
+          </div>
+          <button type="button" data-close-modal="settings-modal" data-open-modal="install-guide-modal" class="h-8 px-3 rounded bg-raised border border-hairline text-text font-label text-label-md inline-flex items-center gap-1.5 hover:border-muted shrink-0">
+            <span class="material-symbols-outlined text-[15px]" aria-hidden="true">install_desktop</span>
+            <span>Install app</span>
+          </button>
+        </div>
+      </div>
+      <footer class="px-gutter-lg py-3.5 bg-canvas border-t border-hairline flex items-center justify-between gap-3 shrink-0">
+        <button type="button" id="reset-helium-btn" class="h-9 px-3 rounded text-muted font-label text-label-md hover:text-text hover:bg-raised">Reset to Helium</button>
+        <div class="flex items-center gap-2">
+          <button type="button" data-close-modal="settings-modal" class="h-9 px-4 rounded bg-raised border border-hairline text-text font-label text-label-md">Cancel</button>
+          <button type="button" id="save-model-btn" class="h-9 px-4 rounded bg-primary text-on-primary font-label text-label-lg">Save model</button>
+        </div>
+      </footer>
+    </section>
+  </div>
+
+  <!-- MODAL 3: INSTALL GUIDE -->
+  <div id="install-guide-modal" hidden class="app-modal fixed inset-0 bg-canvas/75 flex items-center justify-center p-gutter-md z-50">
+    <section role="dialog" aria-modal="true" aria-labelledby="install-title" style="box-shadow: var(--modal-shadow);" class="w-full max-w-lg bg-panel border border-hairline rounded flex flex-col overflow-hidden">
+      <header class="h-14 px-gutter-lg border-b border-hairline flex items-center justify-between">
+        <h2 id="install-title" class="font-title text-title-lg text-text">Install IKECodespace</h2>
+        <button type="button" data-close-modal="install-guide-modal" aria-label="Close" class="w-8 h-8 rounded inline-flex items-center justify-center text-muted hover:text-text hover:bg-raised">
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
+        </button>
+      </header>
+      <div class="p-gutter-lg flex flex-col gap-4">
+        <div class="p-3.5 rounded bg-raised border border-hairline flex flex-col gap-1">
+          <span class="font-label text-label-md text-text">Desktop (Chrome or Edge)</span>
+          <p class="font-body text-body-md text-muted">Click the install icon in the address bar, then choose Install.</p>
+        </div>
+        <div class="p-3.5 rounded bg-raised border border-hairline flex flex-col gap-1">
+          <span class="font-label text-label-md text-text">iOS Safari</span>
+          <p class="font-body text-body-md text-muted">Tap Share, scroll down, and tap Add to Home Screen.</p>
+        </div>
+      </div>
+      <footer class="px-gutter-lg py-3.5 bg-canvas border-t border-hairline flex justify-end">
+        <button type="button" data-close-modal="install-guide-modal" class="h-9 px-4 rounded bg-primary text-on-primary font-label text-label-lg">Done</button>
+      </footer>
+    </section>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast" hidden role="status" class="fixed bottom-4 left-4 bg-panel border border-hairline rounded px-3.5 py-2 flex items-center gap-2 z-50" style="box-shadow: var(--modal-shadow);">
+    <span class="material-symbols-outlined text-[16px] text-success" aria-hidden="true">check_circle</span>
+    <span id="toast-text" class="font-label text-label-md text-text">Saved</span>
+  </div>
+
+  <script>
+    (function () {
+      const files = {
+        'index.html': { icon: 'html', code: '<!DOCTYPE html>\n<html lang="en">\n<head>\n  <meta charset="UTF-8">\n  <title>IKECodespace Runner</title>\n  <link rel="stylesheet" href="styles.css">\n</head>\n<body>\n  <main id="app">\n    <button id="stop-run">Stop run</button>\n  </main>\n  <script type="module" src="app.js"><\/script>\n</body>\n</html>' },
+        'styles.css': { icon: 'css', code: ':root {\n  --hairline: #242424;\n  --radius: 8px;\n}\n\nbody {\n  margin: 0;\n  font-family: "Plus Jakarta Sans", sans-serif;\n}\n\n#stop-run {\n  border: 1px solid var(--hairline);\n  border-radius: var(--radius);\n  padding: 8px 14px;\n}' },
+        'app.js': { icon: 'javascript', code: '// Workspace agent runner and citation exporter\nconst DEFAULT_MODEL = \'gemini-helium\';\n\nexport async function runWorkspaceTask(prompt, options = {}) {\n  const controller = new AbortController();\n  const startedAt = Date.now();\n\n  const context = {\n    model: options.model ?? DEFAULT_MODEL,\n    agents: 4,\n    skills: 4,\n    connectors: 5,\n  };\n\n  const stream = await fetch(\'/api/runs\', {\n    method: \'POST\',\n    headers: { \'Content-Type\': \'application/json\' },\n    body: JSON.stringify({ prompt, context }),\n    signal: controller.signal,\n  });\n\n  if (!stream.ok) {\n    throw new Error(`Run failed with status ${stream.status}`);\n  }\n\n  return {\n    stream: stream.body,\n    elapsedMs: () => Date.now() - startedAt,\n    abort: () => controller.abort(),\n  };\n}' },
+        'README.md': { icon: 'description', code: '# IKECodespace Workspace\n\nPersonal AI coding and research workspace.\n\n- Model: gemini-helium\n- Agents: 4 active\n- Connectors: GitHub, Postgres, Linear, Drive, Slack' },
+      };
+
+      const agents = [
+        { id: 'coding', name: 'Coding Agent', model: 'gemini-helium', prompt: 'Write clean, minimal, production-ready code and keep diffs focused.' },
+        { id: 'research', name: 'Research Agent', model: 'gemini-helium', prompt: 'Synthesize primary sources with inline citations and concise summaries.' },
+        { id: 'docs', name: 'Docs Agent', model: 'gemini-3.5-flash-lite', prompt: 'Maintain clear API references, READMEs, and architectural decision logs.' },
+        { id: 'data', name: 'Data Agent', model: 'gemini-4-hydrogen', prompt: 'Inspect schemas, verify query safety, and export tabular reports.' },
+      ];
+
+      const skills = [
+        { id: 'refactor', name: 'Refactor & PR', body: '1. Read target modules.\n2. Propose minimal structural refactor.\n3. Verify tests and summarize diff.' },
+        { id: 'research', name: 'Web Research', body: '1. Gather 3+ primary sources.\n2. Extract key metrics.\n3. Output citation-backed brief.' },
+        { id: 'pdf', name: 'PDF Report', body: '1. Compile findings.\n2. Format executive summary.\n3. Export artifact to Reports.' },
+        { id: 'schema', name: 'Schema Audit', body: '1. Inspect Postgres tables.\n2. Flag missing indexes.\n3. Recommend safe migrations.' },
+      ];
+
+      const connectors = [
+        { id: 'github', name: 'GitHub', detail: 'Repos & pull requests', connected: true },
+        { id: 'postgres', name: 'Postgres Local', detail: 'localhost:5432/ikecodespace', connected: true },
+        { id: 'linear', name: 'Linear', detail: 'Issue tracking & cycles', connected: true },
+        { id: 'drive', name: 'Google Drive', detail: 'Shared research docs', connected: false },
+        { id: 'slack', name: 'Slack', detail: 'Run notifications', connected: true },
+      ];
+
+      const feedRuns = [
+        { id: 'r1', title: 'AbortController refactor in app.js', agent: 'Coding Agent', status: 'completed', duration: '4.2s' },
+        { id: 'r2', title: 'Weekly Postgres schema index audit', agent: 'Data Agent', status: 'running', duration: '12.1s' },
+        { id: 'r3', title: 'HN top 10 architecture digest', agent: 'Research Agent', status: 'completed', duration: '8.7s' },
+        { id: 'r4', title: 'Sync Linear sprint backlog', agent: 'Docs Agent', status: 'failed', duration: '2.4s' },
+      ];
+
+      let activeFile = 'app.js';
+      let activeAgentId = 'coding';
+      let activeSkillId = 'refactor';
+      let feedFilter = 'all';
+
+      function showToast(msg) {
+        const toast = document.getElementById('toast');
+        document.getElementById('toast-text').textContent = msg;
+        toast.hidden = false;
+        clearTimeout(window.__toastTimer);
+        window.__toastTimer = setTimeout(() => { toast.hidden = true; }, 2200);
+      }
+
+      function renderFiles() {
+        const list = document.getElementById('file-list');
+        list.innerHTML = '';
+        Object.keys(files).forEach((name) => {
+          const active = name === activeFile;
+          const li = document.createElement('li');
+          li.innerHTML = `<button type="button" data-select-file="${name}" class="w-full px-2.5 py-2 rounded flex items-center justify-between text-left ${active ? 'bg-raised text-text' : 'text-muted hover:text-text hover:bg-raised'}">
+            <span class="flex items-center gap-2 min-w-0">
+              <span class="material-symbols-outlined text-[16px] shrink-0" aria-hidden="true">${files[name].icon}</span>
+              <span class="font-code text-code-sm truncate">${name}</span>
+            </span>
+            ${name === 'app.js' ? '<span class="font-code text-code-sm text-warning">●</span>' : ''}
+          </button>`;
+          list.appendChild(li);
+        });
+        list.querySelectorAll('[data-select-file]').forEach((btn) => {
+          btn.addEventListener('click', () => selectFile(btn.dataset.selectFile));
+        });
+      }
+
+      function selectFile(name) {
+        if (!files[name]) return;
+        activeFile = name;
+        document.getElementById('active-filename').textContent = name;
+        document.getElementById('unsaved-marker').hidden = name !== 'app.js';
+        const code = files[name].code;
+        document.getElementById('code-content').textContent = code;
+        const lines = code.split('\n').length;
+        const nums = document.getElementById('code-line-numbers');
+        nums.innerHTML = Array.from({ length: lines }, (_, i) => `<span>${i + 1}</span>`).join('');
+        renderFiles();
+        setCenterMode('code');
+      }
+
+      function setCenterMode(mode) {
+        document.querySelectorAll('.center-tab').forEach((t) => {
+          const active = t.dataset.centerMode === mode;
+          t.setAttribute('aria-selected', active ? 'true' : 'false');
+          t.classList.toggle('bg-raised', active);
+          t.classList.toggle('text-text', active);
+          t.classList.toggle('text-muted', !active);
+        });
+        document.getElementById('center-code').hidden = mode !== 'code';
+        document.getElementById('center-preview').hidden = mode !== 'preview';
+        document.getElementById('center-artifact').hidden = mode !== 'artifact';
+      }
+
+      function setRightTab(tab) {
+        document.querySelectorAll('.right-tab').forEach((t) => {
+          const active = t.dataset.rightTab === tab;
+          t.setAttribute('aria-selected', active ? 'true' : 'false');
+          t.classList.toggle('text-primary', active);
+          t.classList.toggle('border-primary', active);
+          t.classList.toggle('text-muted', !active);
+          t.classList.toggle('border-transparent', !active);
+        });
+        document.getElementById('right-agent').hidden = tab !== 'agent';
+        document.getElementById('right-trace').hidden = tab !== 'trace';
+        document.getElementById('right-history').hidden = tab !== 'history';
+      }
+
+      function switchView(target) {
+        document.querySelectorAll('.app-view').forEach((v) => { v.hidden = v.id !== 'view-' + target; });
+        document.querySelectorAll('.nav-tab').forEach((t) => {
+          const active = t.dataset.navTarget === target;
+          t.setAttribute('aria-selected', active ? 'true' : 'false');
+          t.classList.toggle('text-primary', active);
+          t.classList.toggle('border-primary', active);
+          t.classList.toggle('text-muted', !active);
+          t.classList.toggle('border-transparent', !active);
+        });
+      }
+
+      function renderAgents() {
+        const list = document.getElementById('agents-list');
+        list.innerHTML = '';
+        agents.forEach((a) => {
+          const active = a.id === activeAgentId;
+          const li = document.createElement('li');
+          li.innerHTML = `<button type="button" class="w-full px-3 py-2.5 rounded text-left flex flex-col gap-0.5 ${active ? 'bg-raised text-text' : 'text-muted hover:text-text hover:bg-raised'}">
+            <span class="font-label text-label-md text-text">${a.name}</span>
+            <span class="font-code text-code-sm text-muted">${a.model}</span>
+          </button>`;
+          li.querySelector('button').addEventListener('click', () => { activeAgentId = a.id; renderAgents(); loadAgentEditor(); });
+          list.appendChild(li);
+        });
+      }
+
+      function loadAgentEditor() {
+        const a = agents.find((x) => x.id === activeAgentId) || agents[0];
+        document.getElementById('agent-editor-heading').textContent = a.name;
+        document.getElementById('agent-name-input').value = a.name;
+        document.getElementById('agent-model-input').value = a.model;
+        document.getElementById('agent-prompt-input').value = a.prompt;
+      }
+
+      function renderSkills() {
+        const list = document.getElementById('skills-list');
+        list.innerHTML = '';
+        skills.forEach((s) => {
+          const active = s.id === activeSkillId;
+          const li = document.createElement('li');
+          li.innerHTML = `<button type="button" class="w-full px-3 py-2.5 rounded text-left font-label text-label-md ${active ? 'bg-raised text-text' : 'text-muted hover:text-text hover:bg-raised'}">${s.name}</button>`;
+          li.querySelector('button').addEventListener('click', () => { activeSkillId = s.id; renderSkills(); loadSkillEditor(); });
+          list.appendChild(li);
+        });
+      }
+
+      function loadSkillEditor() {
+        const s = skills.find((x) => x.id === activeSkillId) || skills[0];
+        document.getElementById('skill-editor-heading').textContent = s.name;
+        document.getElementById('skill-name-input').value = s.name;
+        document.getElementById('skill-body-input').value = s.body;
+      }
+
+      function renderConnectors() {
+        const grid = document.getElementById('connectors-grid');
+        grid.innerHTML = '';
+        connectors.forEach((c) => {
+          const card = document.createElement('div');
+          card.className = 'p-4 rounded bg-panel border border-hairline flex items-center justify-between gap-4';
+          card.innerHTML = `<div class="flex flex-col gap-0.5 min-w-0">
+            <span class="font-title text-title-md text-text">${c.name}</span>
+            <span class="font-code text-code-sm text-muted truncate">${c.detail}</span>
+          </div>
+          <button type="button" class="h-8 px-3 rounded border font-label text-label-md shrink-0 ${c.connected ? 'bg-raised border-hairline text-success' : 'bg-primary border-primary text-on-primary'}">${c.connected ? 'Connected' : 'Connect'}</button>`;
+          card.querySelector('button').addEventListener('click', () => {
+            c.connected = !c.connected;
+            renderConnectors();
+            showToast(`${c.name} ${c.connected ? 'connected' : 'disconnected'}`);
+          });
+          grid.appendChild(card);
+        });
+      }
+
+      function renderFeed() {
+        const list = document.getElementById('live-feed-list');
+        list.innerHTML = '';
+        feedRuns.filter((r) => feedFilter === 'all' || r.status === feedFilter).forEach((r) => {
+          const color = r.status === 'completed' ? 'text-success' : r.status === 'running' ? 'text-agent-active' : 'text-error';
+          const row = document.createElement('div');
+          row.className = 'px-4 py-3 flex items-center justify-between gap-4 hover:bg-raised';
+          row.innerHTML = `<div class="flex flex-col gap-0.5 min-w-0">
+            <span class="font-label text-label-md text-text truncate">${r.title}</span>
+            <span class="font-code text-code-sm text-muted">${r.agent} · ${r.duration}</span>
+          </div>
+          <div class="flex items-center gap-3 shrink-0">
+            <span class="font-label text-label-md ${color} capitalize">${r.status}</span>
+            <button type="button" class="h-8 px-3 rounded bg-canvas border border-hairline font-label text-label-md text-text hover:border-muted">Open</button>
+          </div>`;
+          row.querySelector('button').addEventListener('click', () => switchView('workspace'));
+          list.appendChild(row);
+        });
+      }
+
+      function setTheme(mode) {
+        document.documentElement.classList.toggle('theme-light', mode === 'light');
+        document.querySelectorAll('.theme-btn').forEach((b) => {
+          const active = b.dataset.themeChoice === mode;
+          b.classList.toggle('bg-raised', active);
+          b.classList.toggle('text-text', active);
+          b.classList.toggle('text-muted', !active);
+        });
+      }
+
+      // Bindings
+      document.querySelectorAll('[data-nav-target]').forEach((el) => {
+        el.addEventListener('click', () => switchView(el.dataset.navTarget));
+      });
+      document.querySelectorAll('.center-tab').forEach((el) => {
+        el.addEventListener('click', () => setCenterMode(el.dataset.centerMode));
+      });
+      document.querySelectorAll('.right-tab').forEach((el) => {
+        el.addEventListener('click', () => setRightTab(el.dataset.rightTab));
+      });
+      document.querySelectorAll('[data-open-modal]').forEach((el) => {
+        el.addEventListener('click', () => { document.getElementById(el.dataset.openModal).hidden = false; });
+      });
+      document.querySelectorAll('[data-close-modal]').forEach((el) => {
+        el.addEventListener('click', () => { document.getElementById(el.dataset.closeModal).hidden = true; });
+      });
+      document.querySelectorAll('[data-open-artifact]').forEach((el) => {
+        el.addEventListener('click', () => {
+          document.getElementById('artifact-title').textContent = el.dataset.openArtifact;
+          setCenterMode('artifact');
+        });
+      });
+      document.querySelectorAll('.theme-btn').forEach((el) => {
+        el.addEventListener('click', () => {
+          setTheme(el.dataset.themeChoice);
+          showToast(`Switched to ${el.dataset.themeChoice} theme`);
+        });
+      });
+      document.querySelectorAll('.reasoning-btn').forEach((el) => {
+        el.addEventListener('click', () => {
+          document.querySelectorAll('.reasoning-btn').forEach((b) => {
+            const active = b === el;
+            b.classList.toggle('bg-raised', active);
+            b.classList.toggle('text-text', active);
+            b.classList.toggle('text-muted', !active);
+          });
+        });
+      });
+      document.querySelectorAll('.feed-filter-btn').forEach((el) => {
+        el.addEventListener('click', () => {
+          feedFilter = el.dataset.feedFilter;
+          document.querySelectorAll('.feed-filter-btn').forEach((b) => {
+            const active = b === el;
+            b.classList.toggle('bg-raised', active);
+            b.classList.toggle('text-text', active);
+            b.classList.toggle('text-muted', !active);
+          });
+          renderFeed();
+        });
+      });
+      document.querySelectorAll('.ws-mobile-pane-btn').forEach((el) => {
+        el.addEventListener('click', () => {
+          const pane = el.dataset.mobilePane;
+          document.querySelectorAll('.ws-mobile-pane-btn').forEach((b) => {
+            const active = b === el;
+            b.classList.toggle('text-primary', active);
+            b.classList.toggle('border-primary', active);
+            b.classList.toggle('text-muted', !active);
+            b.classList.toggle('border-transparent', !active);
+          });
+          document.getElementById('ws-left-pane').classList.toggle('hidden', pane !== 'files');
+          document.getElementById('ws-left-pane').classList.toggle('flex', pane === 'files');
+          document.getElementById('ws-center-pane').classList.toggle('hidden', pane !== 'editor');
+          document.getElementById('ws-center-pane').classList.toggle('flex', pane === 'editor');
+          document.getElementById('ws-right-pane').classList.toggle('hidden', pane !== 'agent');
+          document.getElementById('ws-right-pane').classList.toggle('flex', pane === 'agent');
+        });
+      });
+
+      document.getElementById('btn-save').addEventListener('click', () => {
+        document.getElementById('unsaved-marker').hidden = true;
+        showToast(`Saved ${activeFile}`);
+      });
+      document.getElementById('btn-copy').addEventListener('click', () => showToast(`Copied ${activeFile}`));
+      document.getElementById('preview-test-btn').addEventListener('click', () => {
+        document.getElementById('preview-status').textContent = 'Aborted cleanly in 4 ms';
+      });
+      document.getElementById('ws-composer').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const input = document.getElementById('ws-prompt-input');
+        const text = input.value.trim();
+        if (!text) return;
+        const container = document.getElementById('extra-chat-messages');
+        const userBubble = document.createElement('div');
+        userBubble.className = 'self-end max-w-[88%] bg-raised border border-hairline rounded px-3.5 py-2.5 font-body text-body-md text-text';
+        userBubble.textContent = text;
+        const reply = document.createElement('div');
+        reply.className = 'p-3 rounded bg-canvas border border-hairline font-body text-body-md text-muted';
+        reply.textContent = 'Coding Agent queued run and updated workspace context.';
+        container.appendChild(userBubble);
+        container.appendChild(reply);
+        input.value = '';
+        showToast('Run completed');
+      });
+      document.getElementById('new-run-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        document.getElementById('new-run-modal').hidden = true;
+        switchView('workspace');
+        showToast('New run started');
+      });
+      document.getElementById('save-model-btn').addEventListener('click', () => {
+        const custom = document.getElementById('custom-model-id').value.trim();
+        const checked = document.querySelector('input[name="model"]:checked');
+        document.getElementById('composer-model-label').textContent = custom || (checked ? checked.value : 'gemini-helium');
+        document.getElementById('settings-modal').hidden = true;
+        showToast('Settings saved');
+      });
+      document.getElementById('btn-save-agent').addEventListener('click', () => showToast('Agent saved'));
+      document.getElementById('btn-save-skill').addEventListener('click', () => showToast('Skill saved'));
+
+      // Init
+      selectFile('app.js');
+      renderAgents();
+      loadAgentEditor();
+      renderSkills();
+      loadSkillEditor();
+      renderConnectors();
+      renderFeed();
+    })();
+  </script>
+
+
+</body></html>

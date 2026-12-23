@@ -1,0 +1,6 @@
+{
+  "name": "Gravity Workspace",
+  "description": "Free-tier agent workspace powered by Gemini Helium with live web search, Hacker News reading, execution step inspection, and real PDF artifact generation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

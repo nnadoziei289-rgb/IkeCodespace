@@ -1,0 +1,128 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --c-canvas: 0 0 0;
+  --c-panel: 10 10 10;
+  --c-raised: 20 20 20;
+  --c-hairline: 36 36 36;
+  --c-text: 237 237 237;
+  --c-muted: 138 138 138;
+  --c-primary: 255 255 255;
+  --c-on-primary: 0 0 0;
+  --c-agent-active: 76 141 255;
+  --c-agent-container: 0 46 106;
+  --c-on-agent-container: 216 226 255;
+  --c-focus-ring: 76 141 255;
+  --c-success: 33 196 93;
+  --c-warning: 238 152 0;
+  --c-error: 255 84 81;
+  --modal-shadow: 0 24px 48px rgba(0, 0, 0, 0.75);
+}
+
+html.theme-light {
+  --c-canvas: 250 250 250;
+  --c-panel: 255 255 255;
+  --c-raised: 244 244 245;
+  --c-hairline: 229 229 229;
+  --c-text: 10 10 10;
+  --c-muted: 102 102 102;
+  --c-primary: 10 10 10;
+  --c-on-primary: 255 255 255;
+  --c-agent-active: 37 99 235;
+  --c-agent-container: 219 234 254;
+  --c-on-agent-container: 30 58 138;
+  --c-focus-ring: 76 141 255;
+  --c-success: 21 128 61;
+  --c-warning: 180 83 9;
+  --c-error: 185 28 28;
+  --modal-shadow: 0 24px 48px rgba(0, 0, 0, 0.14);
+}
+
+@theme {
+  --color-canvas: rgb(var(--c-canvas) / <alpha-value>);
+  --color-panel: rgb(var(--c-panel) / <alpha-value>);
+  --color-raised: rgb(var(--c-raised) / <alpha-value>);
+  --color-hairline: rgb(var(--c-hairline) / <alpha-value>);
+  --color-text: rgb(var(--c-text) / <alpha-value>);
+  --color-muted: rgb(var(--c-muted) / <alpha-value>);
+  --color-primary: rgb(var(--c-primary) / <alpha-value>);
+  --color-on-primary: rgb(var(--c-on-primary) / <alpha-value>);
+  --color-agent-active: rgb(var(--c-agent-active) / <alpha-value>);
+  --color-agent-container: rgb(var(--c-agent-container) / <alpha-value>);
+  --color-on-agent-container: rgb(var(--c-on-agent-container) / <alpha-value>);
+  --color-focus-ring: rgb(var(--c-focus-ring) / <alpha-value>);
+  --color-success: rgb(var(--c-success) / <alpha-value>);
+  --color-warning: rgb(var(--c-warning) / <alpha-value>);
+  --color-error: rgb(var(--c-error) / <alpha-value>);
+  --color-code-bg: #000000;
+  --color-code-text: #ededed;
+  --color-code-muted: #8a8a8a;
+  --color-code-hairline: #242424;
+
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --spacing-header-height: 56px;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    background-color: rgb(var(--c-canvas));
+    color: rgb(var(--c-text));
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-family: var(--font-mono);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+}
+
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(138, 138, 138, 0.28);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(138, 138, 138, 0.45);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
