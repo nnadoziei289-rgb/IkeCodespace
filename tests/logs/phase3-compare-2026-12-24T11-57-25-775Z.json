@@ -1,0 +1,96 @@
+{
+  "phase": 3,
+  "ranAt": "2026-12-24T11:57:25.773Z",
+  "modelId": "gemini-3.5-flash-lite",
+  "heliumCalled": false,
+  "estimate": {
+    "phase": 3,
+    "targetModel": "gemini-3.5-flash-lite",
+    "geminiHeliumRequestsPlanned": 0,
+    "directSdkEstimatedRequests": 2,
+    "serverPathEstimatedRequests": "2-3",
+    "totalEstimatedRequests": "4-5",
+    "configuredTimeoutsMs": {
+      "geminiHeliumDefault": 180000,
+      "flashLiteDefault": 60000
+    }
+  },
+  "direct": {
+    "ok": false,
+    "requestsSent": 2,
+    "outputText": "{\"ok\":false,\"error\":\"File not found\"} FOXTROT-41",
+    "roundMetrics": [
+      {
+        "round": 1,
+        "modelId": "gemini-3.5-flash-lite",
+        "provider": "google",
+        "startedAt": "2026-12-24T11:57:04.205Z",
+        "completedAt": "2026-12-24T11:57:07.425Z",
+        "firstTokenMs": 2218,
+        "completionMs": 3219,
+        "retries": 0,
+        "backoffMs": 0,
+        "thinkingTokens": 0,
+        "timeoutMs": 60000,
+        "timedOut": false,
+        "toolTimeMs": 0
+      },
+      {
+        "round": 2,
+        "modelId": "gemini-3.5-flash-lite",
+        "provider": "google",
+        "startedAt": "2026-12-24T11:57:07.425Z",
+        "completedAt": "2026-12-24T11:57:14.571Z",
+        "firstTokenMs": 5948,
+        "completionMs": 7146,
+        "retries": 0,
+        "backoffMs": 0,
+        "thinkingTokens": 0,
+        "timeoutMs": 60000,
+        "timedOut": false,
+        "toolTimeMs": 0
+      }
+    ]
+  },
+  "server": {
+    "ok": true,
+    "taskId": "task-1798113434601-97ry",
+    "cleanedUp": true,
+    "modelUsed": "gemini-3.5-flash-lite",
+    "outputText": "VALUE=NOVA-88 FOXTROT-41",
+    "roundMetrics": [
+      {
+        "round": 1,
+        "modelId": "gemini-3.5-flash-lite",
+        "provider": "google",
+        "startedAt": "2026-12-24T11:57:14.609Z",
+        "completedAt": "2026-12-24T11:57:18.026Z",
+        "firstTokenMs": 1999,
+        "completionMs": 3413,
+        "retries": 0,
+        "backoffMs": 0,
+        "toolTimeMs": 2,
+        "thinkingTokens": 0,
+        "timeoutMs": 60000,
+        "timedOut": false
+      },
+      {
+        "round": 2,
+        "modelId": "gemini-3.5-flash-lite",
+        "provider": "google",
+        "startedAt": "2026-12-24T11:57:18.027Z",
+        "completedAt": "2026-12-24T11:57:25.754Z",
+        "firstTokenMs": 6759,
+        "completionMs": 7727,
+        "retries": 0,
+        "backoffMs": 0,
+        "toolTimeMs": 0,
+        "thinkingTokens": 0,
+        "timeoutMs": 60000,
+        "timedOut": false
+      }
+    ],
+    "persistedRoundMetricsCount": 2,
+    "errorPayload": null
+  }
+}

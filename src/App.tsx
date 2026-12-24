@@ -4,12 +4,18 @@ import {
   CheckCircle2,
   FileCode2,
   FileText,
+  FolderTree,
   MessageSquarePlus,
+  Mic,
+  MicOff,
+  Paperclip,
   Plus,
+  RefreshCw,
   Search,
   SlidersHorizontal,
   Square,
   Trash2,
+  X,
 } from 'lucide-react';
 import {
   useCallback,
@@ -21,60 +27,105 @@ import {
   type KeyboardEvent,
 } from 'react';
 import { AgentsView } from './components/AgentsView';
+import { ChatComposerPlusMenu } from './components/ChatComposerPlusMenu';
 import { CodeEditorPane } from './components/CodeEditorPane';
-import { ConnectorsView } from './components/ConnectorsView';
+import { CodingSpaceView } from './components/CodingSpaceView';
+import { ContextWindowMeter } from './components/ContextWindowMeter';
 import { ExecutionInspector } from './components/ExecutionInspector';
+import { FileContextPicker } from './components/FileContextPicker';
 import { LiveFeedView } from './components/LiveFeedView';
 import { MarkdownView } from './components/MarkdownView';
 import { ModelSettingsModal } from './components/ModelSettingsModal';
 import { NewRunModal } from './components/NewRunModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { SkillsView } from './components/SkillsView';
+import { useVoiceInput } from './hooks/useVoiceInput';
 import type {
   AgentRun,
+  ChatAttachment,
   ChatMessage,
   ExecutionStep,
   ModelConfig,
+  PersonaPreset,
   ProjectFile,
+  SavedDiffRecord,
+  SyncState,
+  TaskStatus,
+  UsageQuotaConfig,
+  UsageRecord,
   UsageStats,
+  VibecodeToolLink,
   WorkspaceArtifact,
   WorkspaceConnector,
   WorkspaceSkill,
   WorkspaceSubAgent,
   WorkspaceTab,
+  WorkspaceTaskSummary,
 } from './types';
 import {
+  autoBundleRelevantFiles,
+  buildBundledContextBlock,
+} from './utils/contextBundler';
+import {
+  idbGet,
+  idbListDiffs,
+  idbListUsage,
+  idbSaveDiff,
+  idbSet,
+  idbUpsertUsage,
+} from './utils/db';
+import { computeLineDiff } from './utils/diff';
+import {
+  createDefaultPersonas,
   createDefaultSubAgents,
+  createStarterCodingFiles,
   createStarterProjectFiles,
   detectFileLanguage,
   downloadArtifact,
+  estimateTokens,
   exportWorkspaceBundle,
   formatBytes,
   formatRelativeTime,
+  getDateKey,
+  getWeekKey,
+  loadDynamicMcpRouting,
   loadStoredArtifacts,
+  loadStoredCodingFiles,
+  loadStoredCodingRuns,
   loadStoredConnectors,
   loadStoredModelConfig,
+  loadStoredPersonas,
   loadStoredProjectFiles,
+  loadStoredQuotaConfig,
   loadStoredRuns,
   loadStoredSkills,
   loadStoredSubAgents,
+  loadStoredSyncState,
   loadStoredTheme,
+  loadStoredToolLinks,
   parseWorkspaceBundle,
+  saveDynamicMcpRouting,
   saveStoredArtifacts,
+  saveStoredCodingFiles,
+  saveStoredCodingRuns,
   saveStoredConnectors,
   saveStoredModelConfig,
+  saveStoredPersonas,
   saveStoredProjectFiles,
+  saveStoredQuotaConfig,
   saveStoredRuns,
   saveStoredSkills,
   saveStoredSubAgents,
+  saveStoredSyncState,
   saveStoredTheme,
+  saveStoredToolLinks,
 } from './utils/workspace';
 
 const NAV_ITEMS: Array<{ id: WorkspaceTab; label: string }> = [
+  { id: 'coding', label: 'Vibecode' },
   { id: 'workspace', label: 'Workspace' },
   { id: 'agents', label: 'Agents' },
   { id: 'skills', label: 'Skills' },
-  { id: 'connectors', label: 'Connectors' },
   { id: 'feed', label: 'Live Feed' },
 ];
 
@@ -105,23 +156,45 @@ type AgentPanelTab = 'chat' | 'trace' | 'history';
 
 export default function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>(() => loadStoredTheme());
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>('workspace');
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>('coding');
   const [agentPanelTab, setAgentPanelTab] = useState<AgentPanelTab>('chat');
 
   const [runs, setRuns] = useState<AgentRun[]>(() => loadStoredRuns());
   const [artifacts, setArtifacts] = useState<WorkspaceArtifact[]>(() => loadStoredArtifacts());
   const [projectFiles, setProjectFiles] = useState<ProjectFile[]>(() => loadStoredProjectFiles());
+  const [codingFiles, setCodingFiles] = useState<ProjectFile[]>(() => loadStoredCodingFiles());
+  const [codingRuns, setCodingRuns] = useState<AgentRun[]>(() => loadStoredCodingRuns());
+  const [toolLinks, setToolLinks] = useState<VibecodeToolLink[]>(() => loadStoredToolLinks());
   const [skills, setSkills] = useState<WorkspaceSkill[]>(() => loadStoredSkills());
   const [subAgents, setSubAgents] = useState<WorkspaceSubAgent[]>(() =>
     loadStoredSubAgents(),
   );
+  const [personas, setPersonas] = useState<PersonaPreset[]>(() => loadStoredPersonas());
   const [connectors, setConnectors] = useState<WorkspaceConnector[]>(() =>
     loadStoredConnectors(),
   );
   const [modelConfig, setModelConfig] = useState<ModelConfig>(() => loadStoredModelConfig());
+  const [usageRecords, setUsageRecords] = useState<UsageRecord[]>([]);
+  const [quotaConfig, setQuotaConfig] = useState<UsageQuotaConfig>(() =>
+    loadStoredQuotaConfig(),
+  );
+  const [savedDiffs, setSavedDiffs] = useState<SavedDiffRecord[]>([]);
+  const [syncState, setSyncState] = useState<SyncState>(() => loadStoredSyncState());
+  const [dynamicMcpRouting, setDynamicMcpRouting] = useState<boolean>(() =>
+    loadDynamicMcpRouting(),
+  );
   const [modelModalOpen, setModelModalOpen] = useState(false);
   const [newRunModalOpen, setNewRunModalOpen] = useState(false);
+  const [vibecodeLaunch, setVibecodeLaunch] = useState<{ id: number; prompt?: string } | null>(
+    null,
+  );
   const [wsMobilePane, setWsMobilePane] = useState<'files' | 'editor' | 'agent'>('editor');
+
+  const [wsTargetSlug, setWsTargetSlug] = useState<string>('shadow-swarm');
+  const [wsPersonaId, setWsPersonaId] = useState<string | null>(null);
+  const [wsAttachments, setWsAttachments] = useState<ChatAttachment[]>([]);
+  const [wsBundledPaths, setWsBundledPaths] = useState<string[]>([]);
+  const [wsFilePickerOpen, setWsFilePickerOpen] = useState(false);
 
   const [activeRunId, setActiveRunId] = useState<string | null>(() => {
     const stored = loadStoredRuns();
@@ -144,6 +217,13 @@ export default function App() {
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const idbReadyRef = useRef(false);
+
+  const voice = useVoiceInput(
+    useCallback((text: string) => {
+      setPromptInput((prev) => (prev ? `${prev.trimEnd()} ${text}` : text));
+    }, []),
+  );
 
   // Sync theme classes for both Tailwind dark: variants and Stitch CSS variables
   useEffect(() => {
@@ -153,15 +233,67 @@ export default function App() {
     saveStoredTheme(theme);
   }, [theme]);
 
+  // Hydrate persistent records from IndexedDB on startup
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      const [idbRuns, idbCodingRuns, idbArtifacts, idbPersonas, idbDiffs, idbUsage] =
+        await Promise.all([
+          idbGet<AgentRun[]>('runs'),
+          idbGet<AgentRun[]>('codingRuns'),
+          idbGet<WorkspaceArtifact[]>('artifacts'),
+          idbGet<PersonaPreset[]>('personas'),
+          idbListDiffs(200),
+          idbListUsage(),
+        ]);
+      if (!active) return;
+      if (Array.isArray(idbRuns) && idbRuns.length > 0) {
+        setRuns(idbRuns);
+        setActiveRunId((prev) => prev ?? idbRuns[0].id);
+      }
+      if (Array.isArray(idbCodingRuns) && idbCodingRuns.length > 0) {
+        setCodingRuns(idbCodingRuns);
+      }
+      if (Array.isArray(idbArtifacts) && idbArtifacts.length > 0) {
+        setArtifacts(idbArtifacts);
+      }
+      if (Array.isArray(idbPersonas) && idbPersonas.length > 0) {
+        setPersonas(idbPersonas);
+      }
+      if (idbDiffs.length > 0) {
+        setSavedDiffs(idbDiffs);
+      }
+      if (idbUsage.length > 0) {
+        setUsageRecords(idbUsage);
+      }
+      idbReadyRef.current = true;
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
   useEffect(() => {
     saveStoredRuns(runs);
+    if (idbReadyRef.current) void idbSet('runs', runs);
   }, [runs]);
   useEffect(() => {
     saveStoredArtifacts(artifacts);
+    if (idbReadyRef.current) void idbSet('artifacts', artifacts);
   }, [artifacts]);
   useEffect(() => {
     saveStoredProjectFiles(projectFiles);
   }, [projectFiles]);
+  useEffect(() => {
+    saveStoredCodingFiles(codingFiles);
+  }, [codingFiles]);
+  useEffect(() => {
+    saveStoredCodingRuns(codingRuns);
+    if (idbReadyRef.current) void idbSet('codingRuns', codingRuns);
+  }, [codingRuns]);
+  useEffect(() => {
+    saveStoredToolLinks(toolLinks);
+  }, [toolLinks]);
   useEffect(() => {
     saveStoredSkills(skills);
   }, [skills]);
@@ -169,11 +301,24 @@ export default function App() {
     saveStoredSubAgents(subAgents);
   }, [subAgents]);
   useEffect(() => {
+    saveStoredPersonas(personas);
+    if (idbReadyRef.current) void idbSet('personas', personas);
+  }, [personas]);
+  useEffect(() => {
     saveStoredConnectors(connectors);
   }, [connectors]);
   useEffect(() => {
     saveStoredModelConfig(modelConfig);
   }, [modelConfig]);
+  useEffect(() => {
+    saveStoredQuotaConfig(quotaConfig);
+  }, [quotaConfig]);
+  useEffect(() => {
+    saveStoredSyncState(syncState);
+  }, [syncState]);
+  useEffect(() => {
+    saveDynamicMcpRouting(dynamicMcpRouting);
+  }, [dynamicMcpRouting]);
 
   const showToast = useCallback((kind: 'ok' | 'error', text: string) => {
     setToast({ kind, text });
@@ -236,10 +381,35 @@ export default function App() {
 
   const enabledSkills = useMemo(() => skills.filter((s) => s.enabled), [skills]);
   const enabledSubAgents = useMemo(() => subAgents.filter((a) => a.enabled), [subAgents]);
-  const enabledConnectorsCount = useMemo(
-    () => connectors.filter((c) => c.enabled).length,
-    [connectors],
+  const wsActivePersona = useMemo(
+    () => personas.find((p) => p.id === wsPersonaId) ?? null,
+    [personas, wsPersonaId],
   );
+  const wsContextBreakdown = useMemo(() => {
+    const historyText = activeRun
+      ? activeRun.messages.map((m) => m.text).join('\n')
+      : '';
+    const bundledText = wsBundledPaths.length
+      ? projectFiles
+          .filter((f) => wsBundledPaths.includes(f.path))
+          .map((f) => f.content)
+          .join('\n')
+      : '';
+    const skillMetaText = enabledSkills
+      .map((s) => `${s.name} ${s.description} ${(s.triggers ?? []).join(' ')}`)
+      .join('\n');
+    const attachmentTokens = wsAttachments.reduce(
+      (sum, a) => sum + (a.kind === 'image' ? 258 : a.kind === 'document' ? 1000 : estimateTokens(a.textContent ?? '')),
+      0,
+    );
+    return {
+      promptTokens: estimateTokens(promptInput),
+      bundledTokens: estimateTokens(bundledText),
+      historyTokens: estimateTokens(historyText),
+      attachmentTokens,
+      skillMetaTokens: estimateTokens(skillMetaText),
+    };
+  }, [activeRun, enabledSkills, projectFiles, promptInput, wsAttachments, wsBundledPaths]);
 
   useEffect(() => {
     if (activeTab === 'workspace' && agentPanelTab === 'chat') {
@@ -341,8 +511,77 @@ export default function App() {
     setActiveTab('workspace');
     setAgentPanelTab('chat');
     setWsMobilePane('agent');
-    setPromptInput(`Delegate to ${agent.name} (${agent.slug}): `);
+    setWsTargetSlug(agent.slug);
     window.setTimeout(() => textareaRef.current?.focus(), 60);
+  }, []);
+
+  const handleCreatePersona = useCallback((persona: PersonaPreset) => {
+    setPersonas((prev) => [persona, ...prev]);
+  }, []);
+
+  const handleUpdatePersona = useCallback((id: string, patch: Partial<PersonaPreset>) => {
+    setPersonas((prev) => prev.map((p) => (p.id === id ? { ...p, ...patch } : p)));
+  }, []);
+
+  const handleDeletePersona = useCallback(
+    (id: string) => {
+      setPersonas((prev) => prev.filter((p) => p.id !== id));
+      if (wsPersonaId === id) setWsPersonaId(null);
+    },
+    [wsPersonaId],
+  );
+
+  const handleResetPersonas = useCallback(() => {
+    setPersonas(createDefaultPersonas());
+    showToast('ok', 'Default personas restored.');
+  }, [showToast]);
+
+  const handleRecordUsage = useCallback((modelId: string, usage?: UsageStats) => {
+    if (!usage) return;
+    const input = usage.inputTokens ?? 0;
+    const output = usage.outputTokens ?? 0;
+    const total = usage.totalTokens ?? input + output;
+    if (total <= 0) return;
+    const date = getDateKey();
+    const weekKey = getWeekKey();
+    const source: 'ai_studio' | 'antigravity' = modelId.startsWith('antigravity-')
+      ? 'antigravity'
+      : 'ai_studio';
+    const id = `${date}_${source}_${modelId}`;
+    const now = new Date().toISOString();
+    setUsageRecords((prev) => {
+      const existing = prev.find((r) => r.id === id);
+      const nextRecord: UsageRecord = existing
+        ? {
+            ...existing,
+            requests: existing.requests + 1,
+            inputTokens: existing.inputTokens + input,
+            outputTokens: existing.outputTokens + output,
+            totalTokens: existing.totalTokens + total,
+            updatedAt: now,
+          }
+        : {
+            id,
+            date,
+            weekKey,
+            source,
+            modelId,
+            requests: 1,
+            inputTokens: input,
+            outputTokens: output,
+            totalTokens: total,
+            updatedAt: now,
+          };
+      void idbUpsertUsage(nextRecord);
+      return existing
+        ? prev.map((r) => (r.id === id ? nextRecord : r))
+        : [nextRecord, ...prev];
+    });
+  }, []);
+
+  const handlePersistDiff = useCallback((record: SavedDiffRecord) => {
+    void idbSaveDiff(record);
+    setSavedDiffs((prev) => [record, ...prev].slice(0, 200));
   }, []);
 
   const handleToggleConnector = useCallback((id: string) => {
@@ -411,20 +650,53 @@ export default function App() {
   }, []);
 
   const sendPrompt = useCallback(
-    async (rawPrompt: string, options?: { fresh?: boolean }) => {
-      const prompt = rawPrompt.trim();
+    async (rawPrompt: string, options?: { fresh?: boolean; resumeRun?: AgentRun }) => {
+      const resumeTarget = options?.resumeRun;
+      const resumeTaskId = resumeTarget?.taskId;
+      const prompt = resumeTaskId
+        ? rawPrompt.trim() || resumeTarget.title || 'Resume task'
+        : rawPrompt.trim();
       if (!prompt || isStreaming) return;
 
       const now = new Date().toISOString();
-      const forceFresh = Boolean(options?.fresh);
-      let runId = forceFresh ? null : activeRunId;
-      let previousInteractionId = forceFresh ? undefined : activeRun?.lastInteractionId;
+      const forceFresh = !resumeTaskId && Boolean(options?.fresh);
+      let runId = resumeTarget ? resumeTarget.id : forceFresh ? null : activeRunId;
+      let previousInteractionId = resumeTarget
+        ? resumeTarget.lastInteractionId
+        : forceFresh
+          ? undefined
+          : activeRun?.lastInteractionId;
+
+      const targetAgent =
+        wsTargetSlug && wsTargetSlug !== 'shadow-swarm'
+          ? enabledSubAgents.find((a) => a.slug === wsTargetSlug)
+          : undefined;
+      const fullPrompt = targetAgent
+        ? `Delegate directly to ${targetAgent.name} (${targetAgent.slug}):\n\n${prompt}`
+        : prompt;
+
+      const selectedAttachments = resumeTaskId ? [] : [...wsAttachments];
+      const autoPaths = resumeTaskId
+        ? []
+        : wsBundledPaths.length > 0
+          ? wsBundledPaths
+          : autoBundleRelevantFiles({
+              files: projectFiles,
+              prompt,
+              activeFilePath,
+              maxDepth: 2,
+              maxFiles: 6,
+            });
+      const bundledContext = resumeTaskId ? '' : buildBundledContextBlock(projectFiles, autoPaths);
 
       const userMsg: ChatMessage = {
         id: `msg-u-${Date.now()}`,
         role: 'user',
         text: prompt,
         timestamp: now,
+        attachments: selectedAttachments.length > 0 ? selectedAttachments : undefined,
+        personaName: wsActivePersona?.name,
+        bundledFiles: autoPaths.length > 0 ? autoPaths : undefined,
       };
       const assistantMsgId = `msg-a-${Date.now() + 1}`;
       const assistantMsg: ChatMessage = {
@@ -438,7 +710,25 @@ export default function App() {
         activeSkills: enabledSkills.map((s) => s.name),
       };
 
-      if (!runId || !activeRun || forceFresh) {
+      if (resumeTarget) {
+        const targetId = resumeTarget.id;
+        runId = targetId;
+        setRuns((prev) =>
+          prev.map((r) =>
+            r.id === targetId
+              ? {
+                  ...r,
+                  taskStatus: 'running',
+                  taskError: undefined,
+                  taskWaitUntil: undefined,
+                  updatedAt: now,
+                  messages: [...r.messages, assistantMsg],
+                }
+              : r,
+          ),
+        );
+        setActiveRunId(targetId);
+      } else if (!runId || !activeRun || forceFresh) {
         runId = `run-${Date.now()}`;
         previousInteractionId = undefined;
         const newRun: AgentRun = {
@@ -468,12 +758,17 @@ export default function App() {
       setActiveTab('workspace');
       setAgentPanelTab('chat');
       setWsMobilePane('agent');
-      setPromptInput('');
+      if (!resumeTaskId) {
+        setPromptInput('');
+        setWsAttachments([]);
+      }
       setIsStreaming(true);
-      setStreamingPhase('Starting run...');
+      setStreamingPhase(resumeTaskId ? 'Resuming persisted task...' : 'Starting run...');
 
       const controller = new AbortController();
       abortRef.current = controller;
+
+      const fileSnapshotMap = new Map(projectFiles.map((f) => [f.path, f.content]));
 
       const updateAssistantMessage = (
         updater: (msg: ChatMessage) => ChatMessage,
@@ -495,15 +790,37 @@ export default function App() {
       const isEnabled = (builtInId: string) =>
         connectors.some((c) => c.builtInId === builtInId && c.enabled);
 
-      try {
-        const res = await fetch('/api/agent/stream', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify({
-            prompt,
+      const requestBody = resumeTaskId
+        ? {
+            taskSpace: 'workspace',
+            runId,
+            resumeTaskId,
+            modelConfig,
+          }
+        : {
+            taskSpace: 'workspace',
+            runId,
+            prompt: fullPrompt,
             previousInteractionId,
             modelConfig,
+            persona: wsActivePersona
+              ? {
+                  name: wsActivePersona.name,
+                  instructions: wsActivePersona.instructions,
+                  temperature: wsActivePersona.temperature,
+                  maxOutputTokens: wsActivePersona.maxOutputTokens,
+                  thinkingLevel: wsActivePersona.thinkingLevel,
+                }
+              : undefined,
+            dynamicMcpRouting,
+            bundledContext,
+            attachments: selectedAttachments.map((a) => ({
+              kind: a.kind,
+              name: a.name,
+              mimeType: a.mimeType,
+              base64Data: a.base64Data,
+              textContent: a.textContent,
+            })),
             projectFiles: projectFiles.map((f) => ({
               path: f.path,
               content: f.content,
@@ -512,6 +829,7 @@ export default function App() {
             skills: enabledSkills.map((s) => ({
               name: s.name,
               description: s.description,
+              triggers: s.triggers,
               instructions: s.instructions,
             })),
             subAgents: enabledSubAgents.map((a) => ({
@@ -521,6 +839,7 @@ export default function App() {
               description: a.description,
               instructions: a.instructions,
               modelId: a.modelId,
+              thinkingLevel: a.thinkingLevel,
               toolPermissions: a.toolPermissions,
             })),
             connectors: {
@@ -538,7 +857,14 @@ export default function App() {
                   endpointUrl: c.endpointUrl,
                 })),
             },
-          }),
+          };
+
+      try {
+        const res = await fetch('/api/agent/stream', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify(requestBody),
         });
 
         if (!res.ok || !res.body) {
@@ -598,6 +924,22 @@ export default function App() {
                 updatedAt: String(payload.updatedAt ?? new Date().toISOString()),
                 source: payload.source === 'github' ? 'github' : 'agent',
               };
+              const beforeContent = fileSnapshotMap.get(written.path);
+              if (beforeContent !== undefined && beforeContent !== written.content) {
+                const diffLines = computeLineDiff(beforeContent, written.content);
+                handlePersistDiff({
+                  id: `diff-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                  space: 'workspace',
+                  filePath: written.path,
+                  before: beforeContent,
+                  after: written.content,
+                  added: diffLines.filter((l) => l.type === 'add').length,
+                  removed: diffLines.filter((l) => l.type === 'remove').length,
+                  runId: runId ?? undefined,
+                  createdAt: new Date().toISOString(),
+                });
+              }
+              fileSnapshotMap.set(written.path, written.content);
               setProjectFiles((prev) => {
                 const idx = prev.findIndex((f) => f.path === written.path);
                 if (idx >= 0) {
@@ -619,6 +961,7 @@ export default function App() {
               });
             } else if (eventName === 'file_delete') {
               const delPath = String(payload.path ?? '');
+              fileSnapshotMap.delete(delPath);
               setProjectFiles((prev) => prev.filter((f) => f.path !== delPath));
             } else if (eventName === 'artifact') {
               const art = { ...(payload as unknown as WorkspaceArtifact), runId };
@@ -629,6 +972,22 @@ export default function App() {
                 ...m,
                 artifactIds: [...(m.artifactIds ?? []), art.id],
               }));
+            } else if (eventName === 'task_state') {
+              const summary = payload as unknown as WorkspaceTaskSummary;
+              setRuns((prev) =>
+                prev.map((r) =>
+                  r.id === runId
+                    ? {
+                        ...r,
+                        taskId: summary.id,
+                        taskStatus: summary.status,
+                        taskStage: summary.stage,
+                        taskWaitUntil: summary.waitUntil,
+                        taskError: summary.errorMessage,
+                      }
+                    : r,
+                ),
+              );
             } else if (eventName === 'done') {
               const interactionId =
                 typeof payload.interactionId === 'string'
@@ -636,47 +995,97 @@ export default function App() {
                   : undefined;
               const usage = payload.usage as UsageStats | undefined;
               const finalText = typeof payload.text === 'string' ? payload.text : '';
+              const modelMeta =
+                typeof payload.modelUsed === 'string'
+                  ? {
+                      requestedModel: String(payload.requestedModel ?? modelConfig.id),
+                      modelUsed: String(payload.modelUsed),
+                      provider: typeof payload.provider === 'string' ? payload.provider : undefined,
+                      modelClassLabel:
+                        typeof payload.modelClassLabel === 'string'
+                          ? payload.modelClassLabel
+                          : undefined,
+                      substituted: Boolean(payload.substituted),
+                      fallbackReason:
+                        typeof payload.fallbackReason === 'string'
+                          ? payload.fallbackReason
+                          : undefined,
+                      succeeded: payload.succeeded !== false,
+                    }
+                  : undefined;
+              handleRecordUsage(modelMeta?.modelUsed ?? modelConfig.id, usage);
               updateAssistantMessage(
                 (m) => ({
                   ...m,
                   text: finalText || m.text || 'Done.',
                   interactionId,
                   usage,
+                  modelMeta,
                 }),
-                interactionId ? { lastInteractionId: interactionId } : undefined,
+                {
+                  ...(interactionId ? { lastInteractionId: interactionId } : {}),
+                  ...(typeof payload.taskId === 'string' ? { taskId: payload.taskId } : {}),
+                  taskStatus: 'completed',
+                  taskStage: 'completed',
+                  taskWaitUntil: undefined,
+                  taskError: undefined,
+                },
               );
             } else if (eventName === 'error') {
               const message = String(payload.message ?? 'Agent request failed.');
-              updateAssistantMessage((m) => ({
-                ...m,
-                role: 'error',
-                text: message,
-                steps: [
-                  ...(m.steps ?? []),
-                  {
-                    id: `err-${Date.now()}`,
-                    type: 'error',
-                    title: 'API error',
-                    summary: message,
-                    timestamp: new Date().toISOString(),
-                  },
-                ],
-              }));
+              const taskStatus: TaskStatus =
+                payload.taskStatus === 'waiting_for_provider' ? 'waiting_for_provider' : 'recoverable';
+              updateAssistantMessage(
+                (m) => ({
+                  ...m,
+                  role: 'error',
+                  text: message,
+                  steps: [
+                    ...(m.steps ?? []),
+                    {
+                      id: `err-${Date.now()}`,
+                      type: 'error',
+                      title: 'API error',
+                      summary: message,
+                      timestamp: new Date().toISOString(),
+                    },
+                  ],
+                }),
+                {
+                  ...(typeof payload.taskId === 'string' ? { taskId: payload.taskId } : {}),
+                  taskStatus,
+                  taskWaitUntil: typeof payload.waitUntil === 'string' ? payload.waitUntil : undefined,
+                  taskError: message,
+                },
+              );
             }
           }
         }
       } catch (err) {
         if ((err as Error)?.name === 'AbortError') {
-          updateAssistantMessage((m) => ({
-            ...m,
-            text: m.text ? `${m.text}\n\n*(Stopped)*` : 'Run stopped.',
-          }));
+          updateAssistantMessage(
+            (m) => ({
+              ...m,
+              text: m.text ? `${m.text}\n\n*(Stopped)*` : 'Run stopped.',
+            }),
+            {
+              taskStatus: 'recoverable',
+              taskStage: 'stopped_by_user',
+            },
+          );
         } else {
-          updateAssistantMessage((m) => ({
-            ...m,
-            role: 'error',
-            text: err instanceof Error ? err.message : 'Network error.',
-          }));
+          const message = err instanceof Error ? err.message : 'Network error.';
+          updateAssistantMessage(
+            (m) => ({
+              ...m,
+              role: 'error',
+              text: message,
+            }),
+            {
+              taskStatus: 'recoverable',
+              taskError: message,
+            },
+          );
         }
       } finally {
         setIsStreaming(false);
@@ -684,7 +1093,24 @@ export default function App() {
         abortRef.current = null;
       }
     },
-    [activeRun, activeRunId, connectors, enabledSkills, enabledSubAgents, isStreaming, modelConfig, projectFiles],
+    [
+      activeFilePath,
+      activeRun,
+      activeRunId,
+      connectors,
+      dynamicMcpRouting,
+      enabledSkills,
+      enabledSubAgents,
+      handlePersistDiff,
+      handleRecordUsage,
+      isStreaming,
+      modelConfig,
+      projectFiles,
+      wsActivePersona,
+      wsAttachments,
+      wsBundledPaths,
+      wsTargetSlug,
+    ],
   );
 
   const handleComposerKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -694,15 +1120,218 @@ export default function App() {
     }
   };
 
+  const handleSaveCodingFile = useCallback(
+    (path: string, content: string, source: 'user' | 'agent' | 'github' = 'user') => {
+      const cleaned = path.trim().replace(/^\/+/, '');
+      if (!cleaned) return;
+      const language = detectFileLanguage(cleaned);
+      const updatedAt = new Date().toISOString();
+      setCodingFiles((prev) => {
+        const idx = prev.findIndex((f) => f.path === cleaned);
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = { ...next[idx], content, language, updatedAt, source };
+          return next;
+        }
+        return [...prev, { path: cleaned, content, language, updatedAt, source }];
+      });
+    },
+    [],
+  );
+
+  const handleDeleteCodingFile = useCallback((path: string) => {
+    setCodingFiles((prev) => prev.filter((f) => f.path !== path));
+  }, []);
+
+  const handleResetCodingFiles = useCallback(() => {
+    setCodingFiles(createStarterCodingFiles());
+  }, []);
+
+  const handleAddToolLink = useCallback((link: VibecodeToolLink) => {
+    setToolLinks((prev) => [...prev, link]);
+  }, []);
+
+  const handleDeleteToolLink = useCallback((id: string) => {
+    setToolLinks((prev) => prev.filter((l) => l.id !== id));
+  }, []);
+
+  const buildSyncSnapshot = useCallback(
+    () => ({
+      version: 6,
+      exportedAt: new Date().toISOString(),
+      runs,
+      artifacts,
+      projectFiles,
+      codingFiles,
+      codingRuns,
+      toolLinks,
+      skills,
+      subAgents,
+      personas,
+      connectors,
+      modelConfig,
+      savedDiffs,
+      usageRecords,
+      quotaConfig,
+      dynamicMcpRouting,
+    }),
+    [
+      artifacts,
+      codingFiles,
+      codingRuns,
+      connectors,
+      dynamicMcpRouting,
+      modelConfig,
+      personas,
+      projectFiles,
+      quotaConfig,
+      runs,
+      savedDiffs,
+      skills,
+      subAgents,
+      toolLinks,
+      usageRecords,
+    ],
+  );
+
+  const applyImportedSnapshot = useCallback(
+    (bundle: ReturnType<typeof parseWorkspaceBundle>) => {
+      if (bundle.runs.length > 0) setRuns(bundle.runs);
+      if (bundle.artifacts.length > 0) setArtifacts(bundle.artifacts);
+      if (bundle.projectFiles && bundle.projectFiles.length > 0) {
+        setProjectFiles(bundle.projectFiles);
+        setActiveFilePath(bundle.projectFiles[0].path);
+      }
+      if (bundle.codingFiles && bundle.codingFiles.length > 0) {
+        setCodingFiles(bundle.codingFiles);
+      }
+      if (bundle.codingRuns && bundle.codingRuns.length > 0) {
+        setCodingRuns(bundle.codingRuns);
+      }
+      if (bundle.toolLinks && bundle.toolLinks.length > 0) {
+        setToolLinks(bundle.toolLinks);
+      }
+      if (bundle.skills && bundle.skills.length > 0) setSkills(bundle.skills);
+      if (bundle.subAgents && bundle.subAgents.length > 0) setSubAgents(bundle.subAgents);
+      if (bundle.personas && bundle.personas.length > 0) setPersonas(bundle.personas);
+      if (bundle.connectors && bundle.connectors.length > 0) {
+        setConnectors(bundle.connectors);
+      }
+      if (bundle.modelConfig) {
+        setModelConfig(bundle.modelConfig);
+      }
+      if (bundle.savedDiffs && bundle.savedDiffs.length > 0) {
+        setSavedDiffs(bundle.savedDiffs);
+        for (const diff of bundle.savedDiffs) void idbSaveDiff(diff);
+      }
+      if (bundle.usageRecords && bundle.usageRecords.length > 0) {
+        setUsageRecords(bundle.usageRecords);
+        for (const rec of bundle.usageRecords) void idbUpsertUsage(rec);
+      }
+      if (bundle.quotaConfig) setQuotaConfig(bundle.quotaConfig);
+      if (typeof bundle.dynamicMcpRouting === 'boolean') {
+        setDynamicMcpRouting(bundle.dynamicMcpRouting);
+      }
+    },
+    [],
+  );
+
+  const handleSyncCreate = useCallback(async () => {
+    try {
+      const res = await fetch('/api/sync/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ snapshot: buildSyncSnapshot() }),
+      });
+      const data = (await res.json()) as { code?: string; updatedAt?: string; error?: string };
+      if (!res.ok || !data.code) throw new Error(data.error || 'Could not create sync code.');
+      setSyncState((prev) => ({
+        ...prev,
+        code: data.code!,
+        lastSyncedAt: data.updatedAt ?? new Date().toISOString(),
+      }));
+      showToast('ok', `Sync code ${data.code} created.`);
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : 'Sync create failed.');
+    }
+  }, [buildSyncSnapshot, showToast]);
+
+  const handleSyncPush = useCallback(
+    async (rawCode: string) => {
+      const code = rawCode.trim().toUpperCase();
+      if (!code) {
+        await handleSyncCreate();
+        return;
+      }
+      try {
+        const res = await fetch(`/api/sync/${encodeURIComponent(code)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ snapshot: buildSyncSnapshot() }),
+        });
+        const data = (await res.json()) as { code?: string; updatedAt?: string; error?: string };
+        if (!res.ok || !data.code) throw new Error(data.error || 'Sync push failed.');
+        setSyncState((prev) => ({
+          ...prev,
+          code: data.code!,
+          lastSyncedAt: data.updatedAt ?? new Date().toISOString(),
+        }));
+        showToast('ok', `Pushed snapshot to ${data.code}.`);
+      } catch (err) {
+        showToast('error', err instanceof Error ? err.message : 'Sync push failed.');
+      }
+    },
+    [buildSyncSnapshot, handleSyncCreate, showToast],
+  );
+
+  const handleSyncPull = useCallback(
+    async (rawCode: string) => {
+      const code = rawCode.trim().toUpperCase();
+      if (!code) {
+        showToast('error', 'Enter a sync code first.');
+        return;
+      }
+      try {
+        const res = await fetch(`/api/sync/${encodeURIComponent(code)}`);
+        const data = (await res.json()) as {
+          code?: string;
+          updatedAt?: string;
+          snapshot?: unknown;
+          error?: string;
+        };
+        if (!res.ok || !data.snapshot) throw new Error(data.error || 'Sync pull failed.');
+        const bundle = parseWorkspaceBundle(JSON.stringify(data.snapshot));
+        applyImportedSnapshot(bundle);
+        setSyncState((prev) => ({
+          ...prev,
+          code: data.code ?? code,
+          lastSyncedAt: data.updatedAt ?? new Date().toISOString(),
+        }));
+        showToast('ok', `Pulled snapshot from ${data.code ?? code}.`);
+      } catch (err) {
+        showToast('error', err instanceof Error ? err.message : 'Sync pull failed.');
+      }
+    },
+    [applyImportedSnapshot, showToast],
+  );
+
   const handleExportBundle = () => {
     exportWorkspaceBundle({
       runs,
       artifacts,
       projectFiles,
+      codingFiles,
+      codingRuns,
+      toolLinks,
       skills,
       subAgents,
+      personas,
       connectors,
       modelConfig,
+      savedDiffs,
+      usageRecords,
+      quotaConfig,
+      dynamicMcpRouting,
     });
     showToast('ok', 'Workspace exported as JSON.');
   };
@@ -713,20 +1342,7 @@ export default function App() {
     if (!file) return;
     try {
       const bundle = parseWorkspaceBundle(await file.text());
-      if (bundle.runs.length > 0) setRuns(bundle.runs);
-      if (bundle.artifacts.length > 0) setArtifacts(bundle.artifacts);
-      if (bundle.projectFiles && bundle.projectFiles.length > 0) {
-        setProjectFiles(bundle.projectFiles);
-        setActiveFilePath(bundle.projectFiles[0].path);
-      }
-      if (bundle.skills && bundle.skills.length > 0) setSkills(bundle.skills);
-      if (bundle.subAgents && bundle.subAgents.length > 0) setSubAgents(bundle.subAgents);
-      if (bundle.connectors && bundle.connectors.length > 0) {
-        setConnectors(bundle.connectors);
-      }
-      if (bundle.modelConfig) {
-        setModelConfig(bundle.modelConfig);
-      }
+      applyImportedSnapshot(bundle);
       showToast('ok', 'Workspace imported.');
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : 'Invalid JSON bundle.');
@@ -747,8 +1363,8 @@ export default function App() {
         <div className="flex items-center justify-self-start">
           <button
             type="button"
-            onClick={() => setActiveTab('workspace')}
-            className="inline-flex items-center gap-2.5 rounded text-primary whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring cursor-pointer"
+            onClick={() => setActiveTab('coding')}
+            className="inline-flex items-center gap-2.5 rounded-md text-primary whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring cursor-pointer"
           >
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true" className="shrink-0">
               <ellipse cx="12" cy="12" rx="10" ry="4.5" transform="rotate(-24 12 12)" stroke="currentColor" strokeWidth="1.25" />
@@ -761,7 +1377,7 @@ export default function App() {
           </button>
         </div>
 
-        <nav aria-label="Primary navigation" className="flex items-center h-full gap-7 justify-self-center">
+        <nav aria-label="Primary navigation" className="flex items-center h-full md:gap-5 lg:gap-7 justify-self-center">
           {NAV_ITEMS.map((item) => {
             const active = activeTab === item.id;
             return (
@@ -788,14 +1404,14 @@ export default function App() {
             onClick={() => setModelModalOpen(true)}
             aria-label="Settings"
             title="Model, theme, backup, and install settings"
-            className="w-9 h-9 rounded inline-flex items-center justify-center text-muted hover:text-text hover:bg-raised transition-colors cursor-pointer"
+            className="w-9 h-9 rounded-md inline-flex items-center justify-center text-muted hover:text-text hover:bg-raised transition-colors cursor-pointer"
           >
             <SlidersHorizontal className="w-[18px] h-[18px]" />
           </button>
           <button
             type="button"
             onClick={() => setNewRunModalOpen(true)}
-            className="h-9 px-4 rounded bg-primary text-on-primary text-sm font-medium inline-flex items-center gap-1.5 hover:opacity-90 transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
+            className="h-9 px-4 rounded-md bg-primary text-on-primary text-sm font-medium inline-flex items-center gap-1.5 hover:opacity-90 transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Plus className="w-4 h-4" />
             <span>New run</span>
@@ -807,8 +1423,8 @@ export default function App() {
         <div className="h-14 px-4 flex items-center justify-between gap-2">
           <button
             type="button"
-            onClick={() => setActiveTab('workspace')}
-            className="inline-flex items-center gap-2 rounded text-primary whitespace-nowrap shrink-0 cursor-pointer"
+            onClick={() => setActiveTab('coding')}
+            className="inline-flex items-center gap-2 rounded-md text-primary whitespace-nowrap shrink-0 cursor-pointer"
           >
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true" className="shrink-0">
               <ellipse cx="12" cy="12" rx="10" ry="4.5" transform="rotate(-24 12 12)" stroke="currentColor" strokeWidth="1.25" />
@@ -824,14 +1440,14 @@ export default function App() {
               type="button"
               onClick={() => setModelModalOpen(true)}
               aria-label="Settings"
-              className="w-11 h-11 rounded inline-flex items-center justify-center text-muted hover:text-text hover:bg-raised transition-colors cursor-pointer"
+              className="w-11 h-11 rounded-md inline-flex items-center justify-center text-muted hover:text-text hover:bg-raised transition-colors cursor-pointer"
             >
               <SlidersHorizontal className="w-[18px] h-[18px]" />
             </button>
             <button
               type="button"
               onClick={() => setNewRunModalOpen(true)}
-              className="min-h-[44px] px-3.5 rounded bg-primary text-on-primary text-sm font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              className="min-h-[44px] px-3.5 rounded-md bg-primary text-on-primary text-sm font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
             >
               <Plus className="w-4 h-4" />
               <span>New run</span>
@@ -896,7 +1512,7 @@ export default function App() {
               } lg:flex w-full lg:w-[420px] shrink-0 flex-1 lg:flex-none flex-col min-h-0 bg-canvas border-l border-hairline`}
             >
               <div className="h-12 shrink-0 px-4 border-b border-hairline flex items-center justify-between gap-2 bg-panel">
-                <div role="tablist" aria-label="Agent panel tabs" className="flex items-center h-full gap-5">
+                <div role="tablist" aria-label="Agent panel tabs" className="flex items-center h-full gap-4">
                   {(['chat', 'trace', 'history'] as const).map((tab) => {
                     const active = agentPanelTab === tab;
                     return (
@@ -967,7 +1583,7 @@ export default function App() {
                         value={runSearch}
                         onChange={(e) => setRunSearch(e.target.value)}
                         placeholder="Search past runs..."
-                        className="w-full h-9 pl-8 pr-3 text-xs rounded border border-hairline bg-canvas text-text placeholder:text-muted focus:outline-none focus:border-focus-ring focus:ring-1 focus:ring-focus-ring"
+                        className="w-full h-9 pl-8 pr-3 text-xs rounded-md border border-hairline bg-canvas text-text placeholder:text-muted focus:outline-none focus:border-focus-ring focus:ring-1 focus:ring-focus-ring"
                       />
                     </div>
                   </div>
@@ -1025,10 +1641,10 @@ export default function App() {
                       <div className="space-y-4 pt-2">
                         <div className="space-y-1">
                           <h1 className="text-[15px] font-semibold text-text">
-                            Coding agent
+                            Shadow Swarm
                           </h1>
                           <p className="text-xs text-muted leading-relaxed">
-                            Ask the agent to read, edit, or create workspace files using your active sub-agents, skills, and connectors.
+                            Ask Shadow Swarm to coordinate The Shadow 5 across workspace files, skills, and MCPs.
                           </p>
                         </div>
                         <div className="space-y-2">
@@ -1053,7 +1669,29 @@ export default function App() {
                       activeRun.messages.map((msg) => {
                         if (msg.role === 'user') {
                           return (
-                            <div key={msg.id} className="flex justify-end">
+                            <div key={msg.id} className="flex flex-col items-end gap-1">
+                              {msg.attachments && msg.attachments.length > 0 && (
+                                <div className="flex flex-wrap justify-end gap-1.5 max-w-[88%]">
+                                  {msg.attachments.map((att) =>
+                                    att.kind === 'image' && att.base64Data ? (
+                                      <img
+                                        key={att.id}
+                                        src={`data:${att.mimeType};base64,${att.base64Data}`}
+                                        alt={att.name}
+                                        className="w-16 h-16 object-cover rounded border border-hairline"
+                                      />
+                                    ) : (
+                                      <span
+                                        key={att.id}
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-panel border border-hairline text-[10px] font-mono text-muted"
+                                      >
+                                        <Paperclip className="w-2.5 h-2.5" />
+                                        {att.name}
+                                      </span>
+                                    ),
+                                  )}
+                                </div>
+                              )}
                               <div className="max-w-[88%] rounded bg-raised border border-hairline text-text px-3.5 py-2.5 text-xs leading-relaxed whitespace-pre-wrap">
                                 {msg.text}
                               </div>
@@ -1086,6 +1724,15 @@ export default function App() {
                                 <p className="text-muted">
                                   {streamingPhase || 'Working...'}
                                 </p>
+                              )}
+
+                              {msg.modelMeta?.substituted && (
+                                <div className="mt-2.5 pt-2 border-t border-hairline/50 text-[11px] font-mono text-muted/80 leading-snug">
+                                  Model fallback: {msg.modelMeta.requestedModel} {'->'} {msg.modelMeta.modelUsed}
+                                  {msg.modelMeta.provider ? ` (${msg.modelMeta.provider})` : ''}
+                                  {msg.modelMeta.fallbackReason ? ` · ${msg.modelMeta.fallbackReason}` : ''}
+                                  {msg.modelMeta.succeeded ? ' · succeeded' : ' · failed'}
+                                </div>
                               )}
 
                               {msg.modifiedFiles && msg.modifiedFiles.length > 0 && (
@@ -1152,75 +1799,181 @@ export default function App() {
                         );
                       })
                     )}
+                    {!isStreaming &&
+                      activeRun?.taskId &&
+                      (activeRun.taskStatus === 'waiting_for_provider' ||
+                        activeRun.taskStatus === 'recoverable') && (
+                        <div className="rounded border border-hairline bg-panel p-3 flex items-center justify-between gap-3">
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="text-xs font-medium text-warning">
+                              {activeRun.taskStatus === 'waiting_for_provider'
+                                ? 'Waiting for provider quota'
+                                : 'Task paused & saved for recovery'}
+                            </div>
+                            <div className="text-[11px] font-mono text-muted truncate">
+                              {activeRun.taskStage ? `${activeRun.taskStage}` : 'checkpoint ready'}
+                              {activeRun.taskWaitUntil
+                                ? ` · retry after ${new Date(activeRun.taskWaitUntil).toLocaleTimeString()}`
+                                : ''}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void sendPrompt(activeRun.title, { resumeRun: activeRun })}
+                            className="h-8 px-3 rounded-md bg-primary text-on-primary text-xs font-medium inline-flex items-center gap-1.5 hover:opacity-90 shrink-0 cursor-pointer"
+                          >
+                            <RefreshCw className="w-3 h-3" />
+                            <span>Resume</span>
+                          </button>
+                        </div>
+                      )}
                     <div ref={messagesEndRef} />
                   </div>
 
                   <div className="shrink-0 p-3 border-t border-hairline bg-panel">
-                    <div className="rounded border border-hairline bg-canvas focus-within:border-focus-ring focus-within:ring-1 focus-within:ring-focus-ring">
+                    {(wsAttachments.length > 0 || wsBundledPaths.length > 0 || voice.error || voice.interim) && (
+                      <div className="mb-2 flex flex-wrap items-center gap-1.5">
+                        {wsBundledPaths.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setWsFilePickerOpen(true)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-canvas border border-hairline text-[10px] font-mono text-text hover:border-muted cursor-pointer"
+                          >
+                            <FolderTree className="w-3 h-3 text-muted" />
+                            <span>{wsBundledPaths.length} bundled</span>
+                          </button>
+                        )}
+                        {wsAttachments.map((att) => (
+                          <span
+                            key={att.id}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-canvas border border-hairline text-[10px] font-mono text-text"
+                          >
+                            <Paperclip className="w-2.5 h-2.5 text-muted" />
+                            <span className="max-w-[110px] truncate">{att.name}</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setWsAttachments((prev) => prev.filter((x) => x.id !== att.id))
+                              }
+                              className="text-muted hover:text-error cursor-pointer"
+                              aria-label={`Remove ${att.name}`}
+                            >
+                              <X className="w-2.5 h-2.5" />
+                            </button>
+                          </span>
+                        ))}
+                        {voice.interim && (
+                          <span className="text-[11px] font-mono text-agent-active truncate max-w-full">
+                            Listening: {voice.interim}
+                          </span>
+                        )}
+                        {voice.error && (
+                          <span className="text-[11px] text-error">{voice.error}</span>
+                        )}
+                      </div>
+                    )}
+                    <div className="rounded-md border border-hairline bg-canvas focus-within:border-focus-ring focus-within:ring-1 focus-within:ring-focus-ring">
                       <textarea
                         ref={textareaRef}
                         rows={2}
                         value={promptInput}
                         onChange={(e) => setPromptInput(e.target.value)}
                         onKeyDown={handleComposerKeyDown}
-                        placeholder="Instruct the agent to edit code, import a repo, or research..."
-                        className="w-full px-3 pt-2.5 pb-1.5 bg-transparent text-xs text-text placeholder:text-muted focus:outline-none resize-none leading-relaxed"
+                        placeholder="Instruct Shadow Swarm to edit code, import a repo, or research..."
+                        className="w-full px-3 pt-2.5 pb-1.5 bg-transparent text-xs text-text/90 placeholder:text-muted/65 focus:outline-none resize-none leading-relaxed"
                       />
-                      <div className="px-2.5 pb-2 pt-1 flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5 text-[11px] font-mono text-muted min-w-0 overflow-hidden">
-                          <button
-                            type="button"
-                            onClick={() => setModelModalOpen(true)}
-                            className="text-text hover:text-agent-active truncate max-w-[118px] cursor-pointer"
-                            title={`Active model: ${modelConfig.id}`}
-                          >
-                            {modelConfig.id}
-                          </button>
-                          <span aria-hidden="true">·</span>
-                          <button
-                            type="button"
-                            onClick={() => setActiveTab('agents')}
-                            className="hover:text-text whitespace-nowrap shrink-0 cursor-pointer"
-                          >
-                            {enabledSubAgents.length} agents
-                          </button>
-                          <span aria-hidden="true">·</span>
-                          <button
-                            type="button"
-                            onClick={() => setActiveTab('skills')}
-                            className="hover:text-text whitespace-nowrap shrink-0 cursor-pointer"
-                          >
-                            {enabledSkills.length} skills
-                          </button>
-                          <span aria-hidden="true" className="hidden sm:inline">·</span>
-                          <button
-                            type="button"
-                            onClick={() => setActiveTab('connectors')}
-                            className="hidden sm:inline hover:text-text whitespace-nowrap shrink-0 cursor-pointer"
-                          >
-                            {enabledConnectorsCount} conn
-                          </button>
+                      <div className="px-2 pb-2 pt-1.5 flex items-center justify-between gap-2 border-t border-hairline/50">
+                        <div className="flex items-center gap-2 min-w-0 flex-1">
+                          <ChatComposerPlusMenu
+                            subAgents={subAgents}
+                            skills={skills}
+                            connectors={connectors}
+                            personas={personas}
+                            selectedAgentSlug={wsTargetSlug}
+                            selectedPersonaId={wsPersonaId}
+                            dynamicMcpRouting={dynamicMcpRouting}
+                            bundledCount={wsBundledPaths.length}
+                            onSelectAgent={setWsTargetSlug}
+                            onSelectPersona={setWsPersonaId}
+                            onToggleSkill={(id) => {
+                              const target = skills.find((s) => s.id === id);
+                              if (!target) return;
+                              handleUpdateSkill(id, {
+                                enabled: !target.enabled,
+                                updatedAt: new Date().toISOString(),
+                              });
+                            }}
+                            onToggleConnector={handleToggleConnector}
+                            onAddConnector={handleAddConnector}
+                            onDeleteConnector={handleDeleteConnector}
+                            onToggleDynamicMcpRouting={() =>
+                              setDynamicMcpRouting((prev) => !prev)
+                            }
+                            onAddAttachments={(items) =>
+                              setWsAttachments((prev) => [...prev, ...items])
+                            }
+                            onAddProjectFile={(file) => {
+                              handleSaveProjectFile(file.path, file.content);
+                              setWsBundledPaths((prev) =>
+                                prev.includes(file.path) ? prev : [...prev, file.path],
+                              );
+                            }}
+                            onOpenFilePicker={() => setWsFilePickerOpen(true)}
+                            onError={(msg) => showToast('error', msg)}
+                          />
+                          <ContextWindowMeter
+                            modelId={modelConfig.id}
+                            promptTokens={wsContextBreakdown.promptTokens}
+                            bundledTokens={wsContextBreakdown.bundledTokens}
+                            historyTokens={wsContextBreakdown.historyTokens}
+                            attachmentTokens={wsContextBreakdown.attachmentTokens}
+                            skillMetaTokens={wsContextBreakdown.skillMetaTokens}
+                            usageRecords={usageRecords}
+                            quotaConfig={quotaConfig}
+                            onOpenSettings={() => setModelModalOpen(true)}
+                          />
                         </div>
-                        {isStreaming ? (
-                          <button
-                            type="button"
-                            onClick={handleStopStream}
-                            className="h-7 px-2.5 inline-flex items-center gap-1 text-xs font-medium text-text bg-raised border border-hairline rounded hover:border-muted transition-colors cursor-pointer shrink-0"
-                          >
-                            <Square className="w-3 h-3 fill-current" />
-                            <span>Stop</span>
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            disabled={!promptInput.trim()}
-                            onClick={() => sendPrompt(promptInput)}
-                            className="h-7 px-2.5 inline-flex items-center gap-1 text-xs font-medium bg-primary text-on-primary rounded hover:opacity-90 disabled:opacity-40 transition-opacity cursor-pointer shrink-0"
-                          >
-                            <span>Run</span>
-                            <ArrowUp className="w-3 h-3" />
-                          </button>
-                        )}
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {voice.supported && (
+                            <button
+                              type="button"
+                              onClick={voice.toggle}
+                              title={voice.listening ? 'Stop voice prompt' : 'Voice prompt'}
+                              aria-label={voice.listening ? 'Stop voice prompt' : 'Voice prompt'}
+                              className={`w-8 h-8 rounded-md inline-flex items-center justify-center border transition-colors cursor-pointer ${
+                                voice.listening
+                                  ? 'border-error bg-error/10 text-error'
+                                  : 'border-hairline bg-panel text-muted hover:text-text hover:bg-raised'
+                              }`}
+                            >
+                              {voice.listening ? (
+                                <MicOff className="w-3.5 h-3.5" />
+                              ) : (
+                                <Mic className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          )}
+                          {isStreaming ? (
+                            <button
+                              type="button"
+                              onClick={handleStopStream}
+                              className="h-8 px-3 inline-flex items-center gap-1.5 text-xs font-medium text-text bg-raised border border-hairline rounded-md hover:border-muted transition-colors cursor-pointer shrink-0"
+                            >
+                              <Square className="w-3 h-3 fill-current" />
+                              <span>Stop</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={!promptInput.trim()}
+                              onClick={() => sendPrompt(promptInput)}
+                              className="h-8 px-3 inline-flex items-center gap-1.5 text-xs font-medium bg-primary text-on-primary rounded-md hover:opacity-90 disabled:opacity-40 transition-opacity cursor-pointer shrink-0"
+                            >
+                              <span>Run</span>
+                              <ArrowUp className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -1257,15 +2010,70 @@ export default function App() {
         </div>
       )}
 
+      {activeTab === 'coding' && (
+        <CodingSpaceView
+          files={codingFiles}
+          runs={codingRuns}
+          skills={skills}
+          subAgents={subAgents}
+          personas={personas}
+          connectors={connectors}
+          toolLinks={toolLinks}
+          modelConfig={modelConfig}
+          usageRecords={usageRecords}
+          quotaConfig={quotaConfig}
+          savedDiffs={savedDiffs}
+          dynamicMcpRouting={dynamicMcpRouting}
+          onToggleDynamicMcpRouting={() => setDynamicMcpRouting((prev) => !prev)}
+          onSaveFile={handleSaveCodingFile}
+          onDeleteFile={handleDeleteCodingFile}
+          onResetFiles={handleResetCodingFiles}
+          onChangeRuns={setCodingRuns}
+          onToggleConnector={handleToggleConnector}
+          onUpdateConnector={handleUpdateConnector}
+          onAddConnector={handleAddConnector}
+          onDeleteConnector={handleDeleteConnector}
+          onToggleSubAgent={(id) => {
+            const target = subAgents.find((a) => a.id === id);
+            if (!target) return;
+            handleUpdateSubAgent(id, {
+              enabled: !target.enabled,
+              updatedAt: new Date().toISOString(),
+            });
+          }}
+          onToggleSkill={(id) => {
+            const target = skills.find((s) => s.id === id);
+            if (!target) return;
+            handleUpdateSkill(id, {
+              enabled: !target.enabled,
+              updatedAt: new Date().toISOString(),
+            });
+          }}
+          onAddToolLink={handleAddToolLink}
+          onDeleteToolLink={handleDeleteToolLink}
+          onRecordUsage={handleRecordUsage}
+          onPersistDiff={handlePersistDiff}
+          onOpenSettings={() => setModelModalOpen(true)}
+          onShowToast={showToast}
+          launchRequest={vibecodeLaunch}
+          onConsumeLaunchRequest={() => setVibecodeLaunch(null)}
+        />
+      )}
+
       {activeTab === 'agents' && (
         <AgentsView
           subAgents={subAgents}
+          personas={personas}
           workspaceModelId={modelConfig.id}
           onCreateSubAgent={handleCreateSubAgent}
           onUpdateSubAgent={handleUpdateSubAgent}
           onDeleteSubAgent={handleDeleteSubAgent}
           onResetDefaults={handleResetSubAgents}
           onRunWithSubAgent={handleRunWithSubAgent}
+          onCreatePersona={handleCreatePersona}
+          onUpdatePersona={handleUpdatePersona}
+          onDeletePersona={handleDeletePersona}
+          onResetPersonas={handleResetPersonas}
         />
       )}
 
@@ -1275,17 +2083,6 @@ export default function App() {
           onCreateSkill={handleCreateSkill}
           onUpdateSkill={handleUpdateSkill}
           onDeleteSkill={handleDeleteSkill}
-        />
-      )}
-
-      {activeTab === 'connectors' && (
-        <ConnectorsView
-          connectors={connectors}
-          onToggleConnector={handleToggleConnector}
-          onUpdateConnector={handleUpdateConnector}
-          onAddConnector={handleAddConnector}
-          onDeleteConnector={handleDeleteConnector}
-          onImportProjectFiles={handleImportProjectFiles}
         />
       )}
 
@@ -1306,12 +2103,38 @@ export default function App() {
 
       {newRunModalOpen && (
         <NewRunModal
+          defaultSpace={activeTab === 'workspace' ? 'workspace' : 'coding'}
           subAgents={subAgents}
           skills={skills}
           modelId={modelConfig.id}
-          onStartBlank={handleNewRun}
-          onStartRun={(prompt) => sendPrompt(prompt, { fresh: true })}
+          onStartBlank={(space) => {
+            if (space === 'coding') {
+              setActiveTab('coding');
+              setVibecodeLaunch({ id: Date.now() });
+            } else {
+              handleNewRun();
+            }
+          }}
+          onStartRun={(space, prompt) => {
+            if (space === 'coding') {
+              setActiveTab('coding');
+              setVibecodeLaunch({ id: Date.now(), prompt });
+            } else {
+              sendPrompt(prompt, { fresh: true });
+            }
+          }}
           onClose={() => setNewRunModalOpen(false)}
+        />
+      )}
+
+      {wsFilePickerOpen && (
+        <FileContextPicker
+          files={projectFiles}
+          selectedPaths={wsBundledPaths}
+          activeFilePath={activeFilePath}
+          promptHint={promptInput}
+          onChange={setWsBundledPaths}
+          onClose={() => setWsFilePickerOpen(false)}
         />
       )}
 
@@ -1319,7 +2142,14 @@ export default function App() {
         <ModelSettingsModal
           config={modelConfig}
           theme={theme}
+          usageRecords={usageRecords}
+          quotaConfig={quotaConfig}
+          syncState={syncState}
           onThemeChange={setTheme}
+          onQuotaConfigChange={setQuotaConfig}
+          onSyncCreate={handleSyncCreate}
+          onSyncPush={handleSyncPush}
+          onSyncPull={handleSyncPull}
           onExportBundle={handleExportBundle}
           onImportBundleClick={() => importInputRef.current?.click()}
           onSave={(next) => {

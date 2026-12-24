@@ -8,21 +8,32 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import type { SubAgentToolPermission, WorkspaceSubAgent } from '../types';
+import type {
+  PersonaPreset,
+  SubAgentToolPermission,
+  ThinkingLevel,
+  WorkspaceSubAgent,
+} from '../types';
 import {
   formatRelativeTime,
   MODEL_PRESETS,
   SUB_AGENT_PERMISSIONS,
 } from '../utils/workspace';
+import { PersonasPanel } from './PersonasPanel';
 
 interface AgentsViewProps {
   subAgents: WorkspaceSubAgent[];
+  personas?: PersonaPreset[];
   workspaceModelId: string;
   onCreateSubAgent: (agent: WorkspaceSubAgent) => void;
   onUpdateSubAgent: (id: string, patch: Partial<WorkspaceSubAgent>) => void;
   onDeleteSubAgent: (id: string) => void;
   onResetDefaults: () => void;
   onRunWithSubAgent: (agent: WorkspaceSubAgent) => void;
+  onCreatePersona?: (persona: PersonaPreset) => void;
+  onUpdatePersona?: (id: string, patch: Partial<PersonaPreset>) => void;
+  onDeletePersona?: (id: string) => void;
+  onResetPersonas?: () => void;
 }
 
 const MODEL_SELECTABLE_PRESETS = MODEL_PRESETS.filter((p) => p.mode === 'model');
@@ -37,13 +48,19 @@ function sanitizeSlug(raw: string): string {
 
 export function AgentsView({
   subAgents,
+  personas = [],
   workspaceModelId,
   onCreateSubAgent,
   onUpdateSubAgent,
   onDeleteSubAgent,
   onResetDefaults,
   onRunWithSubAgent,
+  onCreatePersona,
+  onUpdatePersona,
+  onDeletePersona,
+  onResetPersonas,
 }: AgentsViewProps) {
+  const [section, setSection] = useState<'agents' | 'personas'>('agents');
   const [query, setQuery] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(subAgents[0]?.id ?? null);
   const [mobileShowEditor, setMobileShowEditor] = useState(false);
@@ -54,6 +71,7 @@ export function AgentsView({
   const [draftInstructions, setDraftInstructions] = useState('');
   const [draftModelSelect, setDraftModelSelect] = useState('default');
   const [draftCustomModel, setDraftCustomModel] = useState('');
+  const [draftThinking, setDraftThinking] = useState<ThinkingLevel>('medium');
   const [draftPerms, setDraftPerms] = useState<SubAgentToolPermission[]>([]);
   const [savedNotice, setSavedNotice] = useState(false);
 
@@ -79,6 +97,7 @@ export function AgentsView({
     setDraftSlug(activeAgent.slug);
     setDraftDesc(activeAgent.description);
     setDraftInstructions(activeAgent.instructions);
+    setDraftThinking(activeAgent.thinkingLevel ?? 'medium');
     setDraftPerms(activeAgent.toolPermissions);
 
     const modelVal = activeAgent.modelId?.trim() ?? '';
@@ -137,6 +156,7 @@ export function AgentsView({
       description: draftDesc.trim(),
       instructions: draftInstructions,
       modelId: resolvedModelId,
+      thinkingLevel: draftThinking,
       toolPermissions: draftPerms,
       updatedAt: new Date().toISOString(),
     });
@@ -148,7 +168,38 @@ export function AgentsView({
   const enabledCount = subAgents.filter((a) => a.enabled).length;
 
   return (
-    <main className="flex flex-1 min-h-0 overflow-hidden bg-canvas">
+    <main className="flex flex-1 min-h-0 flex-col overflow-hidden bg-canvas">
+      <div className="h-11 px-4 border-b border-hairline bg-panel flex items-center gap-4 shrink-0">
+        <button
+          type="button"
+          onClick={() => setSection('agents')}
+          className={`h-full text-xs font-medium border-b-2 transition-colors cursor-pointer ${
+            section === 'agents' ? 'border-primary text-text' : 'border-transparent text-muted hover:text-text'
+          }`}
+        >
+          The Shadow 5 ({enabledCount}/{subAgents.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setSection('personas')}
+          className={`h-full text-xs font-medium border-b-2 transition-colors cursor-pointer ${
+            section === 'personas' ? 'border-primary text-text' : 'border-transparent text-muted hover:text-text'
+          }`}
+        >
+          Personas ({personas.length})
+        </button>
+      </div>
+
+      {section === 'personas' && onCreatePersona && onUpdatePersona && onDeletePersona && onResetPersonas ? (
+        <PersonasPanel
+          personas={personas}
+          onCreatePersona={onCreatePersona}
+          onUpdatePersona={onUpdatePersona}
+          onDeletePersona={onDeletePersona}
+          onResetDefaults={onResetPersonas}
+        />
+      ) : (
+      <div className="flex flex-1 min-h-0 overflow-hidden bg-canvas">
       <aside
         className={`${
           mobileShowEditor ? 'hidden' : 'flex'
@@ -157,9 +208,9 @@ export function AgentsView({
         <div className="p-4 border-b border-hairline space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div>
-              <h1 className="text-[15px] font-medium text-text">Agents</h1>
+              <h1 className="text-[15px] font-medium text-text">The Shadow 5</h1>
               <p className="font-mono text-[11px] tabular-nums text-muted mt-0.5">
-                {enabledCount} of {subAgents.length} active
+                Shadow Swarm orchestrator
               </p>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
@@ -225,7 +276,7 @@ export function AgentsView({
                       </span>
                     </div>
                     <div className="font-mono text-[11px] tabular-nums text-muted mt-0.5 truncate">
-                      {agent.modelId || workspaceModelId} · {agent.toolPermissions.length} tools
+                      {agent.modelId || workspaceModelId} · think:{agent.thinkingLevel ?? 'auto'} · {agent.toolPermissions.length} tools
                     </div>
                   </div>
                   <button
@@ -388,8 +439,27 @@ export function AgentsView({
                 </select>
               </div>
 
+              <div className="flex flex-col gap-1.5">
+                <label htmlFor="agent-thinking-select" className="text-xs font-medium text-text">
+                  Thinking level
+                </label>
+                <select
+                  id="agent-thinking-select"
+                  value={draftThinking}
+                  onChange={(e) => setDraftThinking(e.target.value as ThinkingLevel)}
+                  className="h-9 px-3 rounded bg-panel border border-hairline font-mono text-xs text-text focus:outline-none focus:border-focus-ring focus:ring-1 focus:ring-focus-ring"
+                >
+                  <option value="minimal">minimal</option>
+                  <option value="low">low</option>
+                  <option value="medium">medium</option>
+                  <option value="high">high</option>
+                  <option value="xhigh">xhigh</option>
+                  <option value="auto">auto</option>
+                </select>
+              </div>
+
               {draftModelSelect === 'custom' && (
-                <div className="flex flex-col gap-1.5">
+                <div className="flex flex-col gap-1.5 sm:col-span-2">
                   <label htmlFor="agent-custom-model" className="text-xs font-medium text-text">
                     Custom model ID
                   </label>
@@ -452,6 +522,8 @@ export function AgentsView({
           </div>
         )}
       </section>
+      </div>
+      )}
     </main>
   );
 }

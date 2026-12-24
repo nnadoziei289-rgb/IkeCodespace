@@ -2,7 +2,13 @@ import type {
   AgentRun,
   ModelConfig,
   ModelPreset,
+  PersonaPreset,
   ProjectFile,
+  SavedDiffRecord,
+  SyncState,
+  UsageQuotaConfig,
+  UsageRecord,
+  VibecodeToolLink,
   WorkspaceArtifact,
   WorkspaceConnector,
   WorkspaceExportBundle,
@@ -15,9 +21,16 @@ const RUNS_KEY = 'gravity_workspace_runs_v2';
 const ARTIFACTS_KEY = 'gravity_workspace_artifacts_v2';
 const FILES_KEY = 'gravity_workspace_files_v2';
 const SKILLS_KEY = 'gravity_workspace_skills_v2';
-const SUB_AGENTS_KEY = 'gravity_workspace_subagents_v1';
+const SUB_AGENTS_KEY = 'gravity_workspace_subagents_v3';
+const PERSONAS_KEY = 'gravity_workspace_personas_v1';
 const CONNECTORS_KEY = 'gravity_workspace_connectors_v2';
 const THEME_KEY = 'gravity_workspace_theme_v1';
+const CODING_FILES_KEY = 'gravity_coding_space_files_v1';
+const CODING_RUNS_KEY = 'gravity_coding_space_runs_v1';
+const TOOL_LINKS_KEY = 'gravity_vibecode_tool_links_v1';
+const QUOTA_CONFIG_KEY = 'gravity_quota_config_v1';
+const SYNC_STATE_KEY = 'gravity_sync_state_v1';
+const DYNAMIC_MCP_KEY = 'gravity_dynamic_mcp_routing_v1';
 
 export function createStarterProjectFiles(): ProjectFile[] {
   const now = new Date().toISOString();
@@ -337,15 +350,36 @@ export function createDefaultSubAgents(): WorkspaceSubAgent[] {
   const now = new Date().toISOString();
   return [
     {
+      id: 'subagent-shadow-swarm',
+      slug: 'shadow-swarm',
+      name: 'Shadow Swarm',
+      role: 'orchestrator',
+      description: 'Lead orchestrator of The Shadow 5. Breaks down prompts, activates SKILL.md files, delegates isolated tasks, enforces blind review, and caps retries at 2 loops.',
+      instructions: `You are Shadow Swarm, the lead orchestrator of The Shadow 5.
+- Break complex prompts into concise, verifiable steps before executing.
+- Use load_skill to activate only the domain SKILL.md files relevant to the current task.
+- Delegate focused subtasks to Coder, Reviewer, Researcher, and Report Writer in isolated contexts.
+- Pass only file diffs and task specs to Reviewer so review stays blind to Coder's thought process.
+- Cap Reviewer -> Coder rejection loops at 2 retries, then escalate cleanly to the user with open issues.
+- Keep final answers concise with exact file changes and verification steps.`,
+      toolPermissions: ['project_read', 'project_write', 'web_search', 'hacker_news', 'github', 'custom_http', 'pdf_export'],
+      thinkingLevel: 'high',
+      enabled: true,
+      builtIn: true,
+      updatedAt: now,
+    },
+    {
       id: 'subagent-researcher',
       slug: 'researcher',
       name: 'Researcher',
-      description: 'Searches the web, reads URLs, fetches Hacker News stories, and queries public API connectors.',
-      instructions: `You are the Researcher sub-agent. Gather verified, up-to-date facts using your assigned tools.
-- Never fabricate URLs, statistics, quotes, or Hacker News stories.
-- Cite exact titles, sources, links, scores, and dates when available.
-- Return a concise, structured brief that the coordinator or another sub-agent can immediately use.`,
+      role: 'specialist',
+      description: 'Gathers live facts and returns a structured summary strictly under 1,500 tokens. Never dumps raw files.',
+      instructions: `You are the Researcher member of The Shadow 5. Gather verified, up-to-date facts using your assigned tools.
+- Return a structured brief with exact headings: ## Summary, ## Key Findings, ## Sources, ## Actionable Notes.
+- Keep the entire response strictly under 1,500 tokens. Never paste raw file contents or large logs.
+- Cite exact titles, sources, links, scores, and dates when available.`,
       toolPermissions: ['web_search', 'hacker_news', 'custom_http', 'project_read'],
+      thinkingLevel: 'low',
       enabled: true,
       builtIn: true,
       updatedAt: now,
@@ -354,13 +388,15 @@ export function createDefaultSubAgents(): WorkspaceSubAgent[] {
       id: 'subagent-coder',
       slug: 'coder',
       name: 'Coder',
-      description: 'Reads, searches, writes, and refactors workspace files and imports public GitHub repos.',
-      instructions: `You are the Coder sub-agent. Implement complete, working code inside the shared workspace.
-- Always inspect existing files with list_project_files / read_project_file before making edits.
+      role: 'specialist',
+      description: 'Implements and refactors code in an isolated context inside the workspace.',
+      instructions: `You are the Coder member of The Shadow 5. Implement complete, working code inside the shared workspace.
+- Inspect existing files with list_project_files / read_project_file before making edits.
 - Write clean, complete files without placeholders or dead buttons.
 - Remember the live preview renders index.html with linked styles.css and app.js inlined.
-- End with a short summary of every file you created, modified, or deleted.`,
+- End with a short list of files created, modified, or deleted.`,
       toolPermissions: ['project_read', 'project_write', 'github'],
+      thinkingLevel: 'medium',
       enabled: true,
       builtIn: true,
       updatedAt: now,
@@ -369,12 +405,14 @@ export function createDefaultSubAgents(): WorkspaceSubAgent[] {
       id: 'subagent-reviewer',
       slug: 'reviewer',
       name: 'Reviewer',
-      description: 'Read-only auditor that inspects code for bugs, security risks, edge cases, and UX issues.',
-      instructions: `You are the Reviewer sub-agent (read-only). Audit the current workspace files thoroughly.
-- Use list_project_files, read_project_file, and search_project_files to inspect real code.
-- Look for logic bugs, XSS/innerHTML risks, missing error handling, broken DOM references, accessibility issues, and dead controls.
-- Report concrete findings with file paths, line context, severity, and actionable fixes. Do not claim to have edited files.`,
+      role: 'specialist',
+      description: 'Blind read-only auditor. Sees only the code/diff and task spec, never the coder thought process.',
+      instructions: `You are the blind Reviewer member of The Shadow 5 (read-only).
+- You have no access to the coder's reasoning or process. Judge only the code and diff against correctness, edge cases, security, and task requirements.
+- Begin your response with either "VERDICT: APPROVE" or "VERDICT: REJECT".
+- Report concrete findings with file paths, severity, and exact fixes required. Never edit files.`,
       toolPermissions: ['project_read'],
+      thinkingLevel: 'high',
       enabled: true,
       builtIn: true,
       updatedAt: now,
@@ -383,13 +421,69 @@ export function createDefaultSubAgents(): WorkspaceSubAgent[] {
       id: 'subagent-writer',
       slug: 'writer',
       name: 'Report Writer',
-      description: 'Synthesizes research findings or project docs into formatted, downloadable PDF reports.',
-      instructions: `You are the Report Writer sub-agent. Turn provided context, research notes, or workspace files into clear executive briefs and PDF reports.
-- When asked for a PDF, call generate_pdf_report with crisp headings, concise paragraphs, bullet takeaways, metadata, and source links.
-- Verify any referenced numbers or links against the context passed to you or read from project files / web search.
-- Return the generated filename, section count, and a brief summary.`,
+      role: 'specialist',
+      description: 'Synthesizes findings or docs into concise executive briefs and downloadable PDF reports.',
+      instructions: `You are the Report Writer member of The Shadow 5. Turn provided context, research briefs, or project docs into crisp executive reports and PDFs.
+- When asked for a PDF, call generate_pdf_report with clear headings, concise paragraphs, bullet takeaways, metadata, and source links.
+- Verify every number and link against the context passed to you.
+- Return the generated filename, section count, and a short summary.`,
       toolPermissions: ['pdf_export', 'project_read', 'web_search'],
+      thinkingLevel: 'minimal',
       enabled: true,
+      builtIn: true,
+      updatedAt: now,
+    },
+  ];
+}
+
+export function createDefaultPersonas(): PersonaPreset[] {
+  const now = new Date().toISOString();
+  return [
+    {
+      id: 'persona-strict-ts',
+      name: 'Strict TypeScript',
+      description: 'Zero any, explicit return types, exhaustive narrowing, and runtime validation.',
+      instructions:
+        'Act as a strict TypeScript engineer. Avoid any and unsafe casts. Define explicit interfaces, narrow unknown values at boundaries, handle null/undefined cases, and prefer immutable updates.',
+      temperature: 0.1,
+      maxOutputTokens: 8192,
+      thinkingLevel: 'high',
+      builtIn: true,
+      updatedAt: now,
+    },
+    {
+      id: 'persona-reviewer',
+      name: 'Reviewer',
+      description: 'Clinical defect hunting focused on bugs, edge cases, and security risks.',
+      instructions:
+        'Act as a strict code reviewer. Hunt for logic errors, unhandled rejections, race conditions, XSS/injection flaws, and broken contracts. Lead with concrete findings ranked by severity.',
+      temperature: 0.2,
+      maxOutputTokens: 4096,
+      thinkingLevel: 'high',
+      builtIn: true,
+      updatedAt: now,
+    },
+    {
+      id: 'persona-minimalist',
+      name: 'Minimalist Refactorer',
+      description: 'Smallest safe diff, zero bloat, removes dead paths and over-abstractions.',
+      instructions:
+        'Act as a minimalist refactorer. Keep behavior identical while removing dead code, duplicated logic, and unnecessary indirection. Prefer direct, readable code over clever abstractions.',
+      temperature: 0.15,
+      maxOutputTokens: 6144,
+      thinkingLevel: 'medium',
+      builtIn: true,
+      updatedAt: now,
+    },
+    {
+      id: 'persona-architect',
+      name: 'Systems Architect',
+      description: 'Explores tradeoffs, data flow, failure modes, and clean module boundaries.',
+      instructions:
+        'Act as a systems architect. Evaluate architecture, state ownership, failure modes, and scaling bottlenecks before coding. State concrete tradeoffs briefly.',
+      temperature: 0.7,
+      maxOutputTokens: 16384,
+      thinkingLevel: 'xhigh',
       builtIn: true,
       updatedAt: now,
     },
@@ -573,7 +667,273 @@ export function saveStoredTheme(theme: 'light' | 'dark'): void {
   }
 }
 
+export function createStarterCodingFiles(): ProjectFile[] {
+  const now = new Date().toISOString();
+  return [
+    {
+      path: 'main.js',
+      language: 'javascript',
+      updatedAt: now,
+      source: 'user',
+      content: `function groupBy(items, keyFn) {
+  return items.reduce((acc, item) => {
+    const key = keyFn(item);
+    if (!acc[key]) acc[key] = [];
+    acc[key].push(item);
+    return acc;
+  }, {});
+}
+
+const tasks = [
+  { id: 1, title: 'Audit parser', status: 'open' },
+  { id: 2, title: 'Add unit tests', status: 'done' },
+  { id: 3, title: 'Profile loop', status: 'open' },
+];
+
+console.log('Grouped tasks:', groupBy(tasks, (t) => t.status));
+`,
+    },
+    {
+      path: 'retry.ts',
+      language: 'typescript',
+      updatedAt: now,
+      source: 'user',
+      content: `export async function withRetry<T>(
+  fn: () => Promise<T>,
+  attempts = 3,
+  delayMs = 250,
+): Promise<T> {
+  let lastError: unknown;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastError = err;
+      if (i < attempts - 1) {
+        await new Promise((r) => setTimeout(r, delayMs * (i + 1)));
+      }
+    }
+  }
+  throw lastError;
+}
+`,
+    },
+    {
+      path: 'notes.md',
+      language: 'markdown',
+      updatedAt: now,
+      source: 'user',
+      content: `# Coding Space
+
+Keep general coding files, scripts, algorithms, and AI-assisted refactors here. This space has its own file list and run history separate from the main Workspace.
+
+## Available actions
+- Use Run JS to execute JavaScript files in a sandboxed output console.
+- Use Find bugs, Refactor, Write tests, Optimize, or Add types to run your active model on the open file.
+- Switch to Diff after an agent edit to inspect line changes or revert a file.
+`,
+    },
+  ];
+}
+
+export function loadStoredCodingFiles(): ProjectFile[] {
+  try {
+    const raw = localStorage.getItem(CODING_FILES_KEY);
+    if (!raw) return createStarterCodingFiles();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) && parsed.length > 0
+      ? parsed
+      : createStarterCodingFiles();
+  } catch {
+    return createStarterCodingFiles();
+  }
+}
+
+export function saveStoredCodingFiles(files: ProjectFile[]): void {
+  try {
+    localStorage.setItem(CODING_FILES_KEY, JSON.stringify(files.slice(0, 120)));
+  } catch {
+  }
+}
+
+export function loadStoredCodingRuns(): AgentRun[] {
+  try {
+    const raw = localStorage.getItem(CODING_RUNS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveStoredCodingRuns(runs: AgentRun[]): void {
+  try {
+    localStorage.setItem(CODING_RUNS_KEY, JSON.stringify(runs.slice(0, 60)));
+  } catch {
+  }
+}
+
+export function loadStoredToolLinks(): VibecodeToolLink[] {
+  try {
+    const raw = localStorage.getItem(TOOL_LINKS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveStoredToolLinks(links: VibecodeToolLink[]): void {
+  try {
+    localStorage.setItem(TOOL_LINKS_KEY, JSON.stringify(links.slice(0, 40)));
+  } catch {
+  }
+}
+
 const MODEL_CONFIG_KEY = 'gravity_workspace_model_v1';
+
+export function loadStoredPersonas(): PersonaPreset[] {
+  try {
+    const raw = localStorage.getItem(PERSONAS_KEY);
+    if (!raw) return createDefaultPersonas();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) && parsed.length > 0 ? parsed : createDefaultPersonas();
+  } catch {
+    return createDefaultPersonas();
+  }
+}
+
+export function saveStoredPersonas(personas: PersonaPreset[]): void {
+  try {
+    localStorage.setItem(PERSONAS_KEY, JSON.stringify(personas));
+  } catch {
+  }
+}
+
+export const DEFAULT_QUOTA_CONFIG: UsageQuotaConfig = {
+  aiStudioDailyRequests: 1000,
+  aiStudioDailyTokens: 2_000_000,
+  antigravityWeeklyRequests: 250,
+  antigravityWeeklyTokens: 5_000_000,
+  antigravityExternalRequests: 0,
+  antigravityExternalTokens: 0,
+};
+
+export function loadStoredQuotaConfig(): UsageQuotaConfig {
+  try {
+    const raw = localStorage.getItem(QUOTA_CONFIG_KEY);
+    if (!raw) return DEFAULT_QUOTA_CONFIG;
+    const parsed = JSON.parse(raw) as Partial<UsageQuotaConfig>;
+    return {
+      aiStudioDailyRequests: Number(parsed.aiStudioDailyRequests) || DEFAULT_QUOTA_CONFIG.aiStudioDailyRequests,
+      aiStudioDailyTokens: Number(parsed.aiStudioDailyTokens) || DEFAULT_QUOTA_CONFIG.aiStudioDailyTokens,
+      antigravityWeeklyRequests: Number(parsed.antigravityWeeklyRequests) || DEFAULT_QUOTA_CONFIG.antigravityWeeklyRequests,
+      antigravityWeeklyTokens: Number(parsed.antigravityWeeklyTokens) || DEFAULT_QUOTA_CONFIG.antigravityWeeklyTokens,
+      antigravityExternalRequests: Number(parsed.antigravityExternalRequests) || 0,
+      antigravityExternalTokens: Number(parsed.antigravityExternalTokens) || 0,
+    };
+  } catch {
+    return DEFAULT_QUOTA_CONFIG;
+  }
+}
+
+export function saveStoredQuotaConfig(cfg: UsageQuotaConfig): void {
+  try {
+    localStorage.setItem(QUOTA_CONFIG_KEY, JSON.stringify(cfg));
+  } catch {
+  }
+}
+
+export function loadStoredSyncState(): SyncState {
+  try {
+    const raw = localStorage.getItem(SYNC_STATE_KEY);
+    if (!raw) return { code: '', autoSync: false };
+    const parsed = JSON.parse(raw) as Partial<SyncState>;
+    return {
+      code: typeof parsed.code === 'string' ? parsed.code.toUpperCase() : '',
+      lastSyncedAt: typeof parsed.lastSyncedAt === 'string' ? parsed.lastSyncedAt : undefined,
+      autoSync: Boolean(parsed.autoSync),
+    };
+  } catch {
+    return { code: '', autoSync: false };
+  }
+}
+
+export function saveStoredSyncState(state: SyncState): void {
+  try {
+    localStorage.setItem(SYNC_STATE_KEY, JSON.stringify(state));
+  } catch {
+  }
+}
+
+export function loadDynamicMcpRouting(): boolean {
+  try {
+    const raw = localStorage.getItem(DYNAMIC_MCP_KEY);
+    if (raw === null) return true;
+    return raw === 'true';
+  } catch {
+    return true;
+  }
+}
+
+export function saveDynamicMcpRouting(enabled: boolean): void {
+  try {
+    localStorage.setItem(DYNAMIC_MCP_KEY, String(enabled));
+  } catch {
+  }
+}
+
+export function getDateKey(date = new Date()): string {
+  return date.toISOString().slice(0, 10);
+}
+
+export function getWeekKey(date = new Date()): string {
+  const copy = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+  const day = copy.getUTCDay() || 7;
+  copy.setUTCDate(copy.getUTCDate() + 4 - day);
+  const yearStart = new Date(Date.UTC(copy.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil(((copy.getTime() - yearStart.getTime()) / 86_400_000 + 1) / 7);
+  return `${copy.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
+}
+
+export function computeUsageSummary(records: UsageRecord[], quota: UsageQuotaConfig) {
+  const today = getDateKey();
+  const thisWeek = getWeekKey();
+  let aiStudioRequests = 0;
+  let aiStudioTokens = 0;
+  let antigravityRequests = quota.antigravityExternalRequests || 0;
+  let antigravityTokens = quota.antigravityExternalTokens || 0;
+
+  for (const r of records) {
+    if (r.source === 'ai_studio' && r.date === today) {
+      aiStudioRequests += r.requests;
+      aiStudioTokens += r.totalTokens;
+    } else if (r.source === 'antigravity' && r.weekKey === thisWeek) {
+      antigravityRequests += r.requests;
+      antigravityTokens += r.totalTokens;
+    }
+  }
+
+  return {
+    today,
+    thisWeek,
+    aiStudioRequests,
+    aiStudioTokens,
+    antigravityRequests,
+    antigravityTokens,
+    mergedRequests: aiStudioRequests + antigravityRequests,
+    mergedTokens: aiStudioTokens + antigravityTokens,
+    mergedRequestLimit: quota.aiStudioDailyRequests + quota.antigravityWeeklyRequests,
+    mergedTokenLimit: quota.aiStudioDailyTokens + quota.antigravityWeeklyTokens,
+  };
+}
+
+export function estimateTokens(text: string): number {
+  if (!text) return 0;
+  return Math.ceil(text.length / 4);
+}
 
 export const MODEL_PRESETS: ModelPreset[] = [
   {
@@ -581,20 +941,148 @@ export const MODEL_PRESETS: ModelPreset[] = [
     label: 'Gemini Helium',
     mode: 'model',
     tier: 'free',
-    description: 'Default free-tier model for fast coding, research, and tool calling.',
+    provider: 'google',
+    strengths: ['orchestrator', 'coding', 'review', 'research', 'writing'],
+    contextWindow: 1_048_576,
+    maxOutputTokens: 65_536,
+    description: 'Default free-tier Gemini model for coding, orchestration, and tool calling.',
   },
   {
     id: 'gemini-3.5-flash-lite',
     label: 'Gemini 3.5 Flash Lite',
     mode: 'model',
     tier: 'free',
-    description: 'Ultra-lightweight model optimized for low-latency turns.',
+    provider: 'google',
+    strengths: ['fast', 'research', 'writing'],
+    contextWindow: 1_048_576,
+    maxOutputTokens: 32_768,
+    description: 'Ultra-lightweight free-tier model for low-latency summaries and research.',
+  },
+  {
+    id: 'z-ai/glm-5.3:free',
+    label: 'GLM 5.3 (free)',
+    mode: 'model',
+    tier: 'free',
+    provider: 'openrouter',
+    openSource: true,
+    strengths: ['orchestrator', 'coding', 'review'],
+    requiresEnv: 'OPENROUTER_API_KEY',
+    contextWindow: 1_048_576,
+    maxOutputTokens: 32_768,
+    description: 'Verified open-weight 1M-context frontier model for coding and orchestration.',
+  },
+  {
+    id: 'nvidia/nemotron-3-ultra-550b-a55b:free',
+    label: 'Nemotron 3 Ultra 550B (free)',
+    mode: 'model',
+    tier: 'free',
+    provider: 'openrouter',
+    openSource: true,
+    strengths: ['orchestrator', 'review', 'coding'],
+    requiresEnv: 'OPENROUTER_API_KEY',
+    contextWindow: 1_000_000,
+    maxOutputTokens: 32_768,
+    description: 'Verified open-weight 550B MoE model for deep reasoning and blind code review.',
+  },
+  {
+    id: 'prime-intellect/intellect-4:free',
+    label: 'INTELLECT-4 (free)',
+    mode: 'model',
+    tier: 'free',
+    provider: 'openrouter',
+    openSource: true,
+    strengths: ['review', 'orchestrator'],
+    requiresEnv: 'OPENROUTER_API_KEY',
+    contextWindow: 1_048_576,
+    maxOutputTokens: 32_768,
+    description: 'Verified open-weight 1M-context reasoning model.',
+  },
+  {
+    id: 'nvidia/nemotron-3.5-super-vl:free',
+    label: 'Nemotron 3.5 Super VL (free)',
+    mode: 'model',
+    tier: 'free',
+    provider: 'openrouter',
+    openSource: true,
+    strengths: ['research', 'coding'],
+    requiresEnv: 'OPENROUTER_API_KEY',
+    contextWindow: 1_000_000,
+    maxOutputTokens: 16_384,
+    description: 'Verified open-weight multimodal 1M-context model for research and vision.',
+  },
+  {
+    id: 'nvidia/nemotron-3.5-lightning:free',
+    label: 'Nemotron 3.5 Lightning (free)',
+    mode: 'model',
+    tier: 'free',
+    provider: 'openrouter',
+    openSource: true,
+    strengths: ['fast', 'research', 'writing'],
+    requiresEnv: 'OPENROUTER_API_KEY',
+    contextWindow: 1_000_000,
+    maxOutputTokens: 16_384,
+    description: 'Verified open-weight high-speed 1M-context model for quick research and writing.',
+  },
+  {
+    id: 'google/gemma-4-31b-it:free',
+    label: 'Gemma 4 31B (free)',
+    mode: 'model',
+    tier: 'free',
+    provider: 'openrouter',
+    openSource: true,
+    strengths: ['coding', 'writing'],
+    requiresEnv: 'OPENROUTER_API_KEY',
+    contextWindow: 262_144,
+    maxOutputTokens: 16_384,
+    description: 'Verified open-weight Gemma 4 model for coding and concise reports.',
+  },
+  {
+    id: 'google/gemma-4-26b-a4b-it:free',
+    label: 'Gemma 4 26B A4B (free)',
+    mode: 'model',
+    tier: 'free',
+    provider: 'openrouter',
+    openSource: true,
+    strengths: ['fast', 'writing'],
+    requiresEnv: 'OPENROUTER_API_KEY',
+    contextWindow: 262_144,
+    maxOutputTokens: 8_192,
+    description: 'Verified open-weight compact MoE fallback model.',
+  },
+  {
+    id: 'openrouter/free',
+    label: 'OpenRouter Free Router',
+    mode: 'model',
+    tier: 'free',
+    provider: 'openrouter',
+    strengths: ['fast', 'coding', 'research', 'writing'],
+    requiresEnv: 'OPENROUTER_API_KEY',
+    contextWindow: 200_000,
+    maxOutputTokens: 16_384,
+    description: 'Auto-routes to whichever OpenRouter free model has live capacity.',
+  },
+  {
+    id: 'local-openai-compat',
+    label: 'Local OpenAI-compatible',
+    mode: 'model',
+    tier: 'free',
+    provider: 'openai_compat',
+    openSource: true,
+    strengths: ['coding', 'orchestrator', 'fast'],
+    requiresEnv: 'OPENAI_COMPAT_BASE_URL',
+    contextWindow: 131_072,
+    maxOutputTokens: 16_384,
+    description: 'Custom server-configured Ollama, vLLM, LM Studio, or authorized OpenAI-compatible endpoint.',
   },
   {
     id: 'gemini-4-hydrogen',
     label: 'Gemini 4 Hydrogen',
     mode: 'model',
     tier: 'paid',
+    provider: 'google',
+    strengths: ['coding', 'fast'],
+    contextWindow: 1_048_576,
+    maxOutputTokens: 65_536,
     description: 'Fast Flash-class model for extended coding and agentic loops.',
   },
   {
@@ -602,6 +1090,10 @@ export const MODEL_PRESETS: ModelPreset[] = [
     label: 'Gemini 4 Argon',
     mode: 'model',
     tier: 'paid',
+    provider: 'google',
+    strengths: ['orchestrator', 'review'],
+    contextWindow: 1_048_576,
+    maxOutputTokens: 65_536,
     description: 'Efficient frontier reasoning model with balanced token spend.',
   },
   {
@@ -609,6 +1101,10 @@ export const MODEL_PRESETS: ModelPreset[] = [
     label: 'Gemini 4 Neon',
     mode: 'model',
     tier: 'paid',
+    provider: 'google',
+    strengths: ['coding', 'review'],
+    contextWindow: 1_048_576,
+    maxOutputTokens: 65_536,
     description: 'High-capability coding, math, and multi-file refactoring model.',
   },
   {
@@ -616,6 +1112,10 @@ export const MODEL_PRESETS: ModelPreset[] = [
     label: 'Gemini 4 Carbon',
     mode: 'model',
     tier: 'paid',
+    provider: 'google',
+    strengths: ['orchestrator', 'review'],
+    contextWindow: 1_048_576,
+    maxOutputTokens: 65_536,
     description: 'Deepest reasoning model for complex debugging and architecture.',
   },
   {
@@ -623,15 +1123,105 @@ export const MODEL_PRESETS: ModelPreset[] = [
     label: 'Antigravity Managed Agent',
     mode: 'agent',
     tier: 'paid',
+    provider: 'google',
+    strengths: ['orchestrator', 'coding'],
+    contextWindow: 1_048_576,
+    maxOutputTokens: 65_536,
     description: 'Google-hosted remote Linux sandbox agent (requires paid API key).',
   },
 ];
+
+export function getModelContextWindow(modelId: string): number {
+  const preset = MODEL_PRESETS.find((p) => p.id === modelId);
+  return preset?.contextWindow ?? 1_048_576;
+}
+
+export function formatTokenCount(tokens: number): string {
+  if (!Number.isFinite(tokens) || tokens <= 0) return '0';
+  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(2)}M`;
+  if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(1)}k`;
+  return String(Math.round(tokens));
+}
+
+export function classifyModelIdentity(modelId: string): {
+  kind:
+    | 'target_gpt63_astra'
+    | 'earlier_astra_variant'
+    | 'prism_other'
+    | 'third_party_api'
+    | 'local_model'
+    | 'emulated_interface';
+  label: string;
+  note: string;
+  isBlockedHere: boolean;
+} {
+  const lower = modelId.trim().toLowerCase();
+  if (lower === 'gpt-6.3-astra' || lower.startsWith('gpt-6.3-astra-') || lower === 'openai/gpt-6.3-astra') {
+    return {
+      kind: 'target_gpt63_astra',
+      label: 'GPT-6.3 Astra (exact target)',
+      note: 'Requires paid OpenAI API or Plus/Pro/Business. No free tier; never silently substituted.',
+      isBlockedHere: true,
+    };
+  }
+  if (
+    lower === 'prism-astra' ||
+    lower.startsWith('prism-astra:') ||
+    lower === 'gpt-6-astra' ||
+    lower === 'gpt-6.2-astra' ||
+    lower.includes('astra')
+  ) {
+    return {
+      kind: 'earlier_astra_variant',
+      label: 'Earlier Astra variant / Prism alias',
+      note: 'Zhao73/free-astra targets legacy gpt-6-astra via browser cookies (unsupported here). Never silently substituted.',
+      isBlockedHere: true,
+    };
+  }
+  if (lower.startsWith('prism-') || lower === 'gpt-5.6-sol' || lower === 'gpt-5.6-terra') {
+    return {
+      kind: 'prism_other',
+      label: 'Other Prism model',
+      note: 'Prism web session models are not accessible from this container. Never silently substituted.',
+      isBlockedHere: true,
+    };
+  }
+  if (lower === 'local-openai-compat') {
+    return {
+      kind: 'local_model',
+      label: 'Local / OpenAI-compatible model',
+      note: 'Routes to OPENAI_COMPAT_BASE_URL (Ollama, LM Studio, vLLM, Groq, or Cerebras).',
+      isBlockedHere: false,
+    };
+  }
+  if (
+    lower.includes('/') ||
+    lower.startsWith('gemini-') ||
+    lower.startsWith('antigravity-') ||
+    lower.startsWith('deep-research-')
+  ) {
+    return {
+      kind: 'third_party_api',
+      label: 'Third-party API model',
+      note: 'Direct API model (not GPT-6.3 Astra). Native tool calling uses Gemini Interactions API.',
+      isBlockedHere: false,
+    };
+  }
+  return {
+    kind: 'emulated_interface',
+    label: 'Emulated / custom interface ID',
+    note: 'Custom identifier not verified as GPT-6.3 Astra.',
+    isBlockedHere: false,
+  };
+}
 
 export const DEFAULT_MODEL_CONFIG: ModelConfig = {
   id: 'gemini-helium',
   label: 'Gemini Helium',
   mode: 'model',
   thinkingLevel: 'auto',
+  autoRouteEnabled: true,
+  freeOnlyRouting: true,
 };
 
 export function loadStoredModelConfig(): ModelConfig {
@@ -652,6 +1242,10 @@ export function loadStoredModelConfig(): ModelConfig {
           parsed.thinkingLevel === 'xhigh'
             ? parsed.thinkingLevel
             : 'auto',
+        autoRouteEnabled:
+          typeof parsed.autoRouteEnabled === 'boolean' ? parsed.autoRouteEnabled : true,
+        freeOnlyRouting:
+          typeof parsed.freeOnlyRouting === 'boolean' ? parsed.freeOnlyRouting : true,
       };
     }
     return DEFAULT_MODEL_CONFIG;
@@ -814,13 +1408,21 @@ export function exportWorkspaceBundle(bundle: {
   runs: AgentRun[];
   artifacts: WorkspaceArtifact[];
   projectFiles: ProjectFile[];
+  codingFiles?: ProjectFile[];
+  codingRuns?: AgentRun[];
+  toolLinks?: VibecodeToolLink[];
   skills: WorkspaceSkill[];
   subAgents?: WorkspaceSubAgent[];
+  personas?: PersonaPreset[];
   connectors: WorkspaceConnector[];
   modelConfig?: ModelConfig;
+  savedDiffs?: SavedDiffRecord[];
+  usageRecords?: UsageRecord[];
+  quotaConfig?: UsageQuotaConfig;
+  dynamicMcpRouting?: boolean;
 }): void {
   const payload: WorkspaceExportBundle = {
-    version: 4,
+    version: 6,
     exportedAt: new Date().toISOString(),
     ...bundle,
   };
@@ -837,14 +1439,22 @@ export function parseWorkspaceBundle(rawText: string): WorkspaceExportBundle {
     throw new Error('Invalid workspace bundle format.');
   }
   return {
-    version: Number(parsed.version ?? 4),
+    version: Number(parsed.version ?? 6),
     exportedAt: String(parsed.exportedAt ?? new Date().toISOString()),
     runs: Array.isArray(parsed.runs) ? parsed.runs : [],
     artifacts: Array.isArray(parsed.artifacts) ? parsed.artifacts : [],
     projectFiles: Array.isArray(parsed.projectFiles) ? parsed.projectFiles : undefined,
+    codingFiles: Array.isArray(parsed.codingFiles) ? parsed.codingFiles : undefined,
+    codingRuns: Array.isArray(parsed.codingRuns) ? parsed.codingRuns : undefined,
+    toolLinks: Array.isArray(parsed.toolLinks) ? parsed.toolLinks : undefined,
     skills: Array.isArray(parsed.skills) ? parsed.skills : undefined,
     subAgents: Array.isArray(parsed.subAgents) ? parsed.subAgents : undefined,
+    personas: Array.isArray(parsed.personas) ? parsed.personas : undefined,
     connectors: Array.isArray(parsed.connectors) ? parsed.connectors : undefined,
     modelConfig: parsed.modelConfig && typeof parsed.modelConfig === 'object' ? parsed.modelConfig : undefined,
+    savedDiffs: Array.isArray(parsed.savedDiffs) ? parsed.savedDiffs : undefined,
+    usageRecords: Array.isArray(parsed.usageRecords) ? parsed.usageRecords : undefined,
+    quotaConfig: parsed.quotaConfig && typeof parsed.quotaConfig === 'object' ? parsed.quotaConfig : undefined,
+    dynamicMcpRouting: typeof parsed.dynamicMcpRouting === 'boolean' ? parsed.dynamicMcpRouting : undefined,
   };
 }

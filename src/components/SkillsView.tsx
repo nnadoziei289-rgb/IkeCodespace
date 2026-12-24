@@ -8,7 +8,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import type { WorkspaceSkill } from '../types';
-import { formatRelativeTime } from '../utils/workspace';
+import { estimateTokens, formatRelativeTime } from '../utils/workspace';
 
 interface SkillsViewProps {
   skills: WorkspaceSkill[];
@@ -131,7 +131,7 @@ export function SkillsView({
             <div>
               <h1 className="text-[15px] font-medium text-text">Skills</h1>
               <p className="font-mono text-[11px] tabular-nums text-muted mt-0.5">
-                {enabledCount} of {skills.length} active
+                {enabledCount}/{skills.length} active · SKILL.md on demand
               </p>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
@@ -198,8 +198,8 @@ export function SkillsView({
                     <div className="text-xs font-medium text-text truncate">
                       {skill.name}
                     </div>
-                    <div className="font-mono text-[11px] text-muted mt-0.5 truncate">
-                      {skill.enabled ? 'Enabled' : 'Disabled'} · {formatRelativeTime(skill.updatedAt)}
+                    <div className="font-mono text-[11px] text-muted mt-0.5 truncate tabular-nums">
+                      {skill.enabled ? 'Catalog' : 'Off'} · ~{estimateTokens(skill.instructions)} tok · {formatRelativeTime(skill.updatedAt)}
                     </div>
                   </div>
                   <button

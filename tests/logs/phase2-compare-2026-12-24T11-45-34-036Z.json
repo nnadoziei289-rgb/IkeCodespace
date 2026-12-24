@@ -1,0 +1,192 @@
+{
+  "phase": 2,
+  "timestamp": "2026-12-24T11:45:34.033Z",
+  "estimate": {
+    "model": "gemini-3.5-flash-lite",
+    "geminiHeliumCalls": 0,
+    "directSdkMultiRound": 2,
+    "serverStreamMultiRound": "2-3 (1 tool call round + 1 continuation round)",
+    "totalEstimatedRequests": "4-5"
+  },
+  "direct": {
+    "ok": true,
+    "requestsSent": 2,
+    "totalMs": 9132,
+    "outputText": "SECRET=ALPHA-77 KILO-92",
+    "hasAlpha77": true,
+    "hasKilo92": true,
+    "round1": {
+      "latencyMs": 1790,
+      "interactionId": "v1_Chd5d1V0YTVfR0ZfUGlrZFVQbDc2aHlRbxIXeXdVdGE1X0dGX1Bpa2RVUGw3Nmh5UW8",
+      "thoughtSignatures": [
+        {
+          "type": "thought",
+          "len": 224
+        }
+      ],
+      "functionCall": {
+        "id": "call_17475770204684036863",
+        "name": "read_project_file",
+        "arguments": {
+          "path": "secret.txt"
+        }
+      },
+      "request": {
+        "model": "gemini-3.5-flash-lite",
+        "system_instruction": "Use the provided tool directly without unnecessary planning calls.",
+        "input": "Remember context tag KILO-92. Call read_project_file with path \"secret.txt\". After receiving the file content, reply ONLY with the exact secret value and KILO-92.",
+        "tools": [
+          {
+            "type": "function",
+            "name": "read_project_file",
+            "description": "Read the full text contents of a project file.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path"
+              ]
+            }
+          }
+        ],
+        "generation_config": {
+          "thinking_level": "low"
+        }
+      }
+    },
+    "round2": {
+      "latencyMs": 7342,
+      "interactionId": "v1_Chd5d1V0YTVfR0ZfUGlrZFVQbDc2aHlRbxIXelFVdGE4dUVFNnJNa2RVUHdPZmV5UWs",
+      "request": {
+        "model": "gemini-3.5-flash-lite",
+        "previous_interaction_id": "v1_Chd5d1V0YTVfR0ZfUGlrZFVQbDc2aHlRbxIXeXdVdGE1X0dGX1Bpa2RVUGw3Nmh5UW8",
+        "input": [
+          {
+            "type": "function_result",
+            "call_id": "call_17475770204684036863",
+            "name": "read_project_file",
+            "result": "{\"ok\":true,\"path\":\"secret.txt\",\"language\":\"plaintext\",\"content\":\"SECRET=ALPHA-77\"}"
+          }
+        ],
+        "tools": [
+          {
+            "type": "function",
+            "name": "read_project_file",
+            "description": "Read the full text contents of a project file.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path"
+              ]
+            }
+          }
+        ],
+        "generation_config": {
+          "thinking_level": "low"
+        }
+      },
+      "outputText": "SECRET=ALPHA-77 KILO-92"
+    }
+  },
+  "server": {
+    "httpStatus": 200,
+    "ok": true,
+    "totalMs": 9758,
+    "estimatedModelCallsInServer": 2,
+    "modelUsed": "gemini-3.5-flash-lite",
+    "outputText": "SECRET=ALPHA-77 KILO-92",
+    "hasAlpha77": true,
+    "hasKilo92": true,
+    "functionCalls": [
+      {
+        "turn": 1,
+        "name": "read_project_file",
+        "args": {
+          "path": "secret.txt"
+        }
+      }
+    ],
+    "functionResults": [
+      {
+        "turn": 1,
+        "name": "Result: read_project_file",
+        "summary": "Completed",
+        "preview": "{\"ok\":true,\"path\":\"secret.txt\",\"language\":\"plaintext\",\"content\":\"SECRET=ALPHA-77\"}"
+      }
+    ],
+    "thoughtStepsCount": 0,
+    "errorEvent": null,
+    "doneEvent": {
+      "taskId": "task-1798112724307-kq2t",
+      "taskStatus": "completed",
+      "interactionId": "v1_ChcxQVV0YV8zZUd1T2RrZFVQd3JDNGtBbxIXMXdVdGE0THZCNHVKa2RVUDg0cVUyQWc",
+      "text": "SECRET=ALPHA-77 KILO-92",
+      "usage": {
+        "inputTokens": 1743,
+        "outputTokens": 31,
+        "totalTokens": 2055
+      },
+      "requestedModel": "gemini-3.5-flash-lite",
+      "modelUsed": "gemini-3.5-flash-lite",
+      "provider": "google",
+      "modelClass": "third_party_api",
+      "modelClassLabel": "Third-party API model",
+      "substituted": false,
+      "succeeded": true
+    },
+    "taskRound": null,
+    "request": {
+      "prompt": "Remember context tag KILO-92. Call read_project_file on \"secret.txt\" immediately (do not call update_swarm_state first). After receiving the file content, reply ONLY with the exact secret value and KILO-92.",
+      "projectFiles": [
+        {
+          "path": "secret.txt",
+          "content": "SECRET=ALPHA-77",
+          "language": "plaintext"
+        }
+      ],
+      "modelConfig": {
+        "id": "gemini-3.5-flash-lite",
+        "mode": "model",
+        "thinkingLevel": "low",
+        "autoRouteEnabled": false,
+        "freeOnlyRouting": true
+      },
+      "dynamicMcpRouting": true,
+      "connectors": {
+        "googleSearch": false,
+        "urlContext": false,
+        "hackerNews": false,
+        "github": false,
+        "pdfExport": false,
+        "customHttp": []
+      },
+      "skills": [],
+      "subAgents": []
+    }
+  },
+  "comparison": {
+    "directPassed": true,
+    "serverPassed": true,
+    "directMs": 9132,
+    "serverMs": 9758,
+    "latencyOverheadMs": 626,
+    "serverFunctionCalls": [
+      {
+        "turn": 1,
+        "name": "read_project_file",
+        "args": {
+          "path": "secret.txt"
+        }
+      }
+    ]
+  }
+}

@@ -9,8 +9,11 @@ import {
   FileCode2,
   FileText,
   Globe,
+  Layers,
   Loader2,
   Search,
+  ShieldAlert,
+  Sparkles,
   Wrench,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
@@ -49,6 +52,12 @@ function StepIcon({ type }: { type: ExecutionStep['type'] }) {
   switch (type) {
     case 'thought':
       return <Brain className="w-3.5 h-3.5 text-muted shrink-0" />;
+    case 'skill_load':
+      return <Sparkles className="w-3.5 h-3.5 text-agent-active shrink-0" />;
+    case 'mcp_route':
+      return <Layers className="w-3.5 h-3.5 text-agent-active shrink-0" />;
+    case 'escalation':
+      return <ShieldAlert className="w-3.5 h-3.5 text-error shrink-0" />;
     case 'google_search_call':
     case 'google_search_result':
       return <Search className="w-3.5 h-3.5 text-agent-active shrink-0" />;

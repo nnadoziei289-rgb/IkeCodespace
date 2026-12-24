@@ -160,17 +160,17 @@ export function LiveFeedView({
   };
 
   return (
-    <main className="flex-1 overflow-y-auto p-6 bg-canvas">
-      <div className="max-w-4xl mx-auto flex flex-col gap-5">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-hairline pb-4">
+    <main className="flex-1 overflow-y-auto p-6 md:p-8 bg-canvas">
+      <div className="max-w-4xl mx-auto flex flex-col gap-6">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-hairline pb-5">
           <div>
             <h1 className="text-[22px] leading-7 font-semibold tracking-tight text-text">
               Live Feed
             </h1>
-            <p className="text-sm text-muted mt-0.5">
+            <p className="text-xs text-muted mt-1">
               {source === 'hn'
                 ? `Live Hacker News stories${fetchedAt ? ` · Updated ${formatRelativeTime(fetchedAt)}` : ''}`
-                : `Real workspace run stream (${runs.length} recorded)`}
+                : `Workspace run stream (${runs.length} recorded)`}
             </p>
           </div>
 

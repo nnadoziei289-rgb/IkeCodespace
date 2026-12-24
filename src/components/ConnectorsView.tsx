@@ -17,6 +17,8 @@ interface ConnectorsViewProps {
   onAddConnector: (connector: WorkspaceConnector) => void;
   onDeleteConnector: (id: string) => void;
   onImportProjectFiles: (files: ProjectFile[], repoName: string) => void;
+  dynamicRouting?: boolean;
+  onToggleDynamicRouting?: () => void;
 }
 
 export function ConnectorsView({
@@ -26,6 +28,8 @@ export function ConnectorsView({
   onAddConnector,
   onDeleteConnector,
   onImportProjectFiles,
+  dynamicRouting = true,
+  onToggleDynamicRouting,
 }: ConnectorsViewProps) {
   const [testingId, setTestingId] = useState<string | null>(null);
   const [ghRepo, setGhRepo] = useState('');
@@ -176,20 +180,33 @@ export function ConnectorsView({
   };
 
   return (
-    <main className="flex-1 overflow-y-auto p-6 bg-canvas">
+    <main className="flex-1 overflow-y-auto p-6 md:p-8 bg-canvas">
       <div className="max-w-4xl mx-auto flex flex-col gap-6">
-        <div className="flex items-center justify-between border-b border-hairline pb-4 gap-4">
+        <div className="flex flex-wrap items-center justify-between border-b border-hairline pb-5 gap-4">
           <div>
             <h1 className="text-[22px] leading-7 font-semibold tracking-tight text-text">
-              Connectors
+              MCPs
             </h1>
-            <p className="text-sm text-muted mt-0.5">
-              Manage tool and data source connections available to workspace agents.
+            <p className="text-xs text-muted mt-1">
+              Manage Model Context Protocol tools routed dynamically into Shadow Swarm prompts.
             </p>
           </div>
-          <span className="font-mono text-xs text-muted tabular-nums shrink-0">
-            {connectors.length} configured
-          </span>
+          <div className="flex items-center gap-3 shrink-0">
+            {onToggleDynamicRouting && (
+              <label className="inline-flex items-center gap-2 text-xs text-text cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={dynamicRouting}
+                  onChange={onToggleDynamicRouting}
+                  className="w-3.5 h-3.5 accent-agent-active"
+                />
+                <span>Dynamic routing</span>
+              </label>
+            )}
+            <span className="font-mono text-xs text-muted tabular-nums">
+              {connectors.length} configured
+            </span>
+          </div>
         </div>
 
         <section className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -304,7 +321,7 @@ export function ConnectorsView({
         <section className="space-y-3">
           <div>
             <h2 className="text-[15px] font-medium text-text">
-              Custom public API connectors
+              Custom public API MCPs
             </h2>
             <p className="text-xs text-muted mt-0.5">
               Connect read-only public JSON endpoints for live queries during coding and research runs.
@@ -354,7 +371,7 @@ export function ConnectorsView({
                       <button
                         type="button"
                         onClick={() => onDeleteConnector(conn.id)}
-                        title="Remove connector"
+                        title="Remove MCP"
                         className="w-8 h-8 rounded inline-flex items-center justify-center text-muted hover:text-error hover:bg-raised cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -384,7 +401,7 @@ export function ConnectorsView({
                 type="text"
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
-                placeholder="Connector name (e.g. Open-Meteo)"
+                placeholder="MCP name (e.g. Open-Meteo)"
                 className="sm:col-span-4 h-9 px-3 text-xs rounded border border-hairline bg-canvas text-text placeholder:text-muted focus:outline-none focus:border-focus-ring focus:ring-1 focus:ring-focus-ring"
               />
               <input
@@ -399,7 +416,7 @@ export function ConnectorsView({
                 className="sm:col-span-3 h-9 px-3 rounded bg-primary text-on-primary text-xs font-medium inline-flex items-center justify-center gap-1.5 hover:opacity-90 transition-opacity whitespace-nowrap cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>Add connector</span>
+                <span>Add MCP</span>
               </button>
             </div>
             <input

@@ -338,7 +338,7 @@ export function CodeEditorPane({
         aria-label="Editor and preview"
         className={`${
           showEditorPane ? 'flex' : 'hidden'
-        } lg:flex flex-1 min-w-0 min-h-0 flex-col bg-canvas lg:border-r border-hairline`}
+        } lg:flex flex-1 min-w-0 min-h-0 flex-col bg-canvas`}
       >
         <div className="h-12 shrink-0 px-4 bg-panel border-b border-hairline flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">

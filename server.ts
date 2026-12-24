@@ -1,24 +1,55 @@
 import 'dotenv/config';
 import express, { type Request, type Response } from 'express';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import PDFDocument from 'pdfkit';
 import { GoogleGenAI } from '@google/genai';
+import {
+  buildSanitizedAssistantMsgFromSteps,
+  buildStatelessGeminiInput,
+  extractGeminiReplayableSteps,
+  extractGeminiThoughtSignatures,
+  normalizePromptToGeminiSteps,
+  stripSignatureFieldsDeep,
+  stripThoughtSignaturesFromMessages,
+  type CompatChatMessage,
+  type CompatToolCall,
+  type ThoughtSignatureRecord,
+} from './src/utils/thoughtSignatures.ts';
+import {
+  getModelTimeoutMs,
+  isTimeoutError,
+  ModelTimeoutError,
+  type RoundMetric,
+} from './src/utils/runtimeConfig.ts';
+import {
+  appendPendingInputToGeminiHistory,
+  applyProviderTurnTransition,
+  buildRoundMetricRecord,
+  runWithWriteOnceGuard,
+  type ProviderTurnState,
+} from './src/utils/orchestratorState.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 const DEFAULT_MODEL_NAME = 'gemini-helium';
-const MODEL_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{1,78}$/;
+const MODEL_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{1,100}$/;
 const ALLOWED_THINKING_LEVELS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh']);
-const MAX_TOOL_ROUNDS = 8;
+const MAX_TOOL_ROUNDS = 10;
 const MAX_SUBAGENT_ROUNDS = 5;
 const MAX_SUBAGENTS = 10;
 const MAX_PARALLEL_SUBAGENTS = 4;
-const MAX_PROJECT_FILES = 80;
-const MAX_FILE_CHARS = 120_000;
+const MAX_PROJECT_FILES = 150;
+const MAX_FILE_CHARS = 250_000;
+const MAX_RESEARCHER_CHARS = 5600;
+const MAX_REVIEW_REJECT_LOOPS = 2;
+const MAX_SYNC_BYTES = 15 * 1024 * 1024;
+const SYNC_CODE_RE = /^[A-Z0-9]{6,12}$/;
+const SYNC_DIR = path.resolve(__dirname, '.data', 'sync');
 const SUBAGENT_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 const ALLOWED_SUBAGENT_PERMS = new Set<string>([
   'project_read',
@@ -39,28 +70,33 @@ const ALLOWED_HN_FEEDS: Record<string, string> = {
   ask: 'askstories',
 };
 
-const BASE_SYSTEM_INSTRUCTION = `You are IKECodespace, a real coding and research agent operating inside an interactive multi-file workspace.
+const BASE_SYSTEM_INSTRUCTION = `You are Shadow Swarm, the lead orchestrator of The Shadow 5 inside IKECodespace.
 
-Core Coding Tools (always available for your project):
+Core Coding Tools (always available):
 - list_project_files: Inspect the project directory tree and file sizes.
 - read_project_file: Read the full contents of a file in the project.
-- write_project_file: Create or overwrite a file in the project. Always write complete, working, clean code (never placeholders).
+- write_project_file: Create or overwrite a file in the project. Write complete, working code without placeholders.
 - delete_project_file: Delete a file from the project.
-- search_project_files: Search across all project files for a keyword or snippet.
+- search_project_files: Search across project files for a keyword or identifier.
+- load_skill: Load the full SKILL.md instructions for a relevant enabled skill (progressive disclosure).
+- update_swarm_state: Record your step-by-step plan and execution status in the live trace.
 
-Connector Tools (available when enabled by the user):
+MCP Tools (dynamically routed when relevant and enabled):
 - google_search: Search the live web.
 - url_context: Read and analyze public web URLs.
 - fetch_hacker_news_top: Read live stories from the official Hacker News API.
 - github_fetch_repo: Fetch public repository metadata and files from GitHub (owner/repo).
-- call_http_connector: Perform a safe read-only GET request to an enabled custom public JSON API connector.
-- generate_pdf_report: Render and save a real formatted downloadable PDF document.
+- call_http_connector: Perform a safe read-only GET request to an enabled custom public JSON API MCP.
+- generate_pdf_report: Render and save a formatted downloadable PDF document.
 
-Guidelines:
-- When asked to build or modify an app, feature, or script, inspect existing files first with list_project_files/read_project_file if helpful, then apply complete edits using write_project_file.
-- The user's live HTML/CSS/JS preview runs index.html (with linked styles.css and app.js automatically inlined in the sandbox).
-- Never fabricate Hacker News stories, GitHub repo files, API outputs, or file paths.
-- Keep final responses concise and clear, listing the exact files you created or modified.`;
+Orchestration rules:
+- Break multi-step requests into a short plan via update_swarm_state.
+- Call load_skill only for domain SKILL.md files directly relevant to the task.
+- Delegate focused subtasks to The Shadow 5 members (coder, reviewer, researcher, writer) in isolated contexts.
+- Keep Reviewer blind: never pass Coder reasoning, explanations, or defense into Reviewer.
+- Respect the 2-loop cap: if Reviewer rejects a diff twice, STOP sending it back to Coder and escalate directly to the user with the concrete findings and choices.
+- Never fabricate MCP results, URLs, stories, or file paths.
+- Keep final answers concise, listing exact files created or modified.`;
 
 interface PdfSectionInput {
   heading: string;
@@ -79,7 +115,24 @@ interface ProjectFileInput {
 interface SkillInput {
   name: string;
   description?: string;
+  triggers?: string[];
   instructions: string;
+}
+
+interface PersonaInput {
+  name: string;
+  instructions: string;
+  temperature?: number;
+  maxOutputTokens?: number;
+  thinkingLevel?: string;
+}
+
+interface AttachmentInput {
+  kind: 'image' | 'document' | 'file';
+  name: string;
+  mimeType: string;
+  base64Data?: string;
+  textContent?: string;
 }
 
 interface CustomHttpConnectorInput {
@@ -105,6 +158,7 @@ interface SubAgentInput {
   description: string;
   instructions: string;
   modelId?: string;
+  thinkingLevel?: string;
   toolPermissions: SubAgentToolPermission[];
 }
 
@@ -584,37 +638,1715 @@ function resolveThinkingLevel(
   return rawThinking;
 }
 
+function supportsSamplingParams(modelId: string): boolean {
+  return (
+    modelId !== 'gemini-helium' &&
+    !modelId.startsWith('gemini-4-')
+  );
+}
+
+const ROLE_DEFAULT_THINKING: Record<string, string> = {
+  'shadow-swarm': 'high',
+  researcher: 'low',
+  coder: 'medium',
+  reviewer: 'high',
+  writer: 'minimal',
+};
+
+interface ModelCapabilitySpec {
+  id: string;
+  provider: 'google' | 'openrouter' | 'openai_compat';
+  costTier: 'free_tier' | 'free_rotating' | 'local';
+  contextWindow: number;
+  supportsTools: boolean;
+  supportsMultimodal: boolean;
+  capabilitySource: 'tested' | 'estimated';
+  scores: {
+    reasoning: number;
+    coding: number;
+    research: number;
+    writing: number;
+    speed: number;
+  };
+}
+
+type CapabilityCheckStatus = 'passed' | 'failed' | 'not_tested' | 'expired';
+
+interface ModelRecoveryEvent {
+  timestamp: string;
+  event: 'success' | 'tool_success' | 'failure' | 'cooldown' | 'daily_quota' | 'retired' | 'recovered';
+  detail?: string;
+}
+
+interface ModelHealthEntry {
+  lastOkAt?: number;
+  lastToolCallOkAt?: number;
+  lastErrorAt?: number;
+  lastErrorMsg?: string;
+  consecutiveFailures: number;
+  successCount: number;
+  failureCount: number;
+  avgLatencyMs?: number;
+  lastLatencyMs?: number;
+  cooldownUntil: number;
+  quotaExhaustedUntil?: number;
+  quotaReason?: string;
+  retiredUntil: number;
+  recoveryHistory: ModelRecoveryEvent[];
+}
+
+interface ModelVerificationEntry {
+  modelId: string;
+  provider: 'google' | 'openrouter' | 'openai_compat';
+  inferenceOk: boolean;
+  toolCallOk: boolean;
+  latencyMs?: number;
+  verifiedAt: string;
+  expiresAt: string;
+  checks: {
+    inference: CapabilityCheckStatus;
+    structuredToolCall: CapabilityCheckStatus;
+    toolExecution: CapabilityCheckStatus;
+    multiRoundToolCall: CapabilityCheckStatus;
+    invalidArgRecovery: CapabilityCheckStatus;
+    contextRetention: CapabilityCheckStatus;
+    streaming: CapabilityCheckStatus;
+    errorRecovery: CapabilityCheckStatus;
+  };
+  latencyBreakdown: {
+    inferenceMs?: number;
+    toolCallMs?: number;
+    multiRoundMs?: number;
+    invalidArgMs?: number;
+    streamingMs?: number;
+  };
+  error?: string;
+  note?: string;
+}
+
+const VERIFICATION_PASS_TTL_MS = 24 * 60 * 60 * 1000;
+const VERIFICATION_FAIL_TTL_MS = 60 * 60 * 1000;
+const MODEL_STATE_PATH = path.resolve(__dirname, '.data', 'model-state.json');
+const modelHealthMap = new Map<string, ModelHealthEntry>();
+const verificationStore = new Map<string, ModelVerificationEntry>();
+
+function normalizeVerificationChecks(raw: Partial<ModelVerificationEntry['checks']> | undefined): ModelVerificationEntry['checks'] {
+  return {
+    inference: raw?.inference ?? 'not_tested',
+    structuredToolCall: raw?.structuredToolCall ?? 'not_tested',
+    toolExecution: raw?.toolExecution ?? 'not_tested',
+    multiRoundToolCall: raw?.multiRoundToolCall ?? 'not_tested',
+    invalidArgRecovery: raw?.invalidArgRecovery ?? 'not_tested',
+    contextRetention: raw?.contextRetention ?? 'not_tested',
+    streaming: raw?.streaming ?? 'not_tested',
+    errorRecovery: raw?.errorRecovery ?? 'not_tested',
+  };
+}
+
+function loadModelState(): void {
+  try {
+    if (!fs.existsSync(MODEL_STATE_PATH)) return;
+    const raw = JSON.parse(fs.readFileSync(MODEL_STATE_PATH, 'utf8')) as {
+      health?: Record<string, ModelHealthEntry>;
+      verifications?: Record<string, ModelVerificationEntry>;
+    };
+    if (raw.health && typeof raw.health === 'object') {
+      for (const [k, v] of Object.entries(raw.health)) {
+        if (v && typeof v === 'object') {
+          modelHealthMap.set(k, {
+            lastOkAt: v.lastOkAt,
+            lastToolCallOkAt: v.lastToolCallOkAt,
+            lastErrorAt: v.lastErrorAt,
+            lastErrorMsg: v.lastErrorMsg,
+            consecutiveFailures: Number(v.consecutiveFailures ?? 0),
+            successCount: Number(v.successCount ?? 0),
+            failureCount: Number(v.failureCount ?? 0),
+            avgLatencyMs: typeof v.avgLatencyMs === 'number' ? v.avgLatencyMs : undefined,
+            lastLatencyMs: typeof v.lastLatencyMs === 'number' ? v.lastLatencyMs : undefined,
+            cooldownUntil: Number(v.cooldownUntil ?? 0),
+            quotaExhaustedUntil: typeof v.quotaExhaustedUntil === 'number' ? v.quotaExhaustedUntil : undefined,
+            quotaReason: typeof v.quotaReason === 'string' ? v.quotaReason : undefined,
+            retiredUntil: Number(v.retiredUntil ?? 0),
+            recoveryHistory: Array.isArray(v.recoveryHistory) ? v.recoveryHistory.slice(-10) : [],
+          });
+        }
+      }
+    }
+    if (raw.verifications && typeof raw.verifications === 'object') {
+      for (const [k, v] of Object.entries(raw.verifications)) {
+        if (v && typeof v === 'object' && typeof v.verifiedAt === 'string') {
+          verificationStore.set(k, {
+            ...v,
+            checks: normalizeVerificationChecks(v.checks),
+            latencyBreakdown: v.latencyBreakdown ?? {},
+          });
+        }
+      }
+    }
+  } catch {
+    // Ignore corrupt state file and start clean
+  }
+}
+
+function saveModelState(): void {
+  try {
+    fs.mkdirSync(path.dirname(MODEL_STATE_PATH), { recursive: true });
+    const payload = {
+      updatedAt: new Date().toISOString(),
+      health: Object.fromEntries(modelHealthMap.entries()),
+      verifications: Object.fromEntries(verificationStore.entries()),
+    };
+    const tmpPath = `${MODEL_STATE_PATH}.tmp.${process.pid}`;
+    fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), 'utf8');
+    fs.renameSync(tmpPath, MODEL_STATE_PATH);
+  } catch {
+    // Non-fatal persistence write error
+  }
+}
+
+loadModelState();
+
+type PersistedTaskStatus =
+  | 'running'
+  | 'waiting_for_provider'
+  | 'recoverable'
+  | 'completed'
+  | 'failed';
+
+interface CompletedToolCallRecord {
+  key: string;
+  callId: string;
+  round: number;
+  name: string;
+  argsHash: string;
+  output: Record<string, unknown>;
+  modifiedFiles: string[];
+  createdArtifacts: string[];
+  completedAt: string;
+}
+
+interface PendingToolCallItem {
+  id: string;
+  name: string;
+  args: Record<string, unknown>;
+}
+
+interface PersistedWorkspaceTask {
+  id: string;
+  space: 'workspace' | 'coding';
+  runId?: string;
+  title: string;
+  prompt: string;
+  combinedPromptText: string;
+  status: PersistedTaskStatus;
+  stage: string;
+  currentRound: number;
+  requestedModel: string;
+  modelUsed?: string;
+  engineMode: 'model' | 'agent';
+  rawThinking: string;
+  autoRouteEnabled: boolean;
+  freeOnlyRouting: boolean;
+  dynamicMcpRouting: boolean;
+  waitUntil?: string;
+  retryAfterSec?: number;
+  errorMessage?: string;
+  interactionId?: string;
+  thoughtSignatures?: ThoughtSignatureRecord[];
+  geminiHistory?: Array<Record<string, unknown>>;
+  needsStatelessGeminiRebuild?: boolean;
+  roundMetrics?: RoundMetric[];
+  completedWriteKeys?: string[];
+  combinedOutput: string;
+  loadedSkills: string[];
+  reviewRejectCount: number;
+  pendingInput: unknown;
+  openAiMessages: OpenAiCompatMessage[];
+  completedToolCalls: CompletedToolCallRecord[];
+  pendingToolCalls: PendingToolCallItem[];
+  modifiedFiles: string[];
+  createdArtifacts: string[];
+  fileSnapshotMap: ProjectFileEntry[];
+  initialFileSnapshot: ProjectFileEntry[];
+  skills: SkillInput[];
+  subAgents: SubAgentInput[];
+  persona?: PersonaInput;
+  toolOpts: ToolRuntimeOptions;
+  lastSuccessfulResult?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+const TASKS_STORE_PATH = path.resolve(__dirname, '.data', 'tasks.json');
+const MAX_PERSISTED_TASKS = 50;
+const taskStore = new Map<string, PersistedWorkspaceTask>();
+
+function loadTasks(): void {
+  try {
+    if (!fs.existsSync(TASKS_STORE_PATH)) return;
+    const raw = JSON.parse(fs.readFileSync(TASKS_STORE_PATH, 'utf8')) as {
+      tasks?: PersistedWorkspaceTask[];
+    };
+    if (Array.isArray(raw.tasks)) {
+      for (const t of raw.tasks) {
+        if (t && typeof t === 'object' && typeof t.id === 'string') {
+          // Any task left in 'running' across a process restart becomes recoverable
+          const status: PersistedTaskStatus = t.status === 'running' ? 'recoverable' : t.status;
+          taskStore.set(t.id, {
+            ...t,
+            status,
+            stage: t.status === 'running' ? 'server_restarted_recoverable' : t.stage,
+            completedToolCalls: Array.isArray(t.completedToolCalls) ? t.completedToolCalls : [],
+            pendingToolCalls: Array.isArray(t.pendingToolCalls) ? t.pendingToolCalls : [],
+            modifiedFiles: Array.isArray(t.modifiedFiles) ? t.modifiedFiles : [],
+            createdArtifacts: Array.isArray(t.createdArtifacts) ? t.createdArtifacts : [],
+            loadedSkills: Array.isArray(t.loadedSkills) ? t.loadedSkills : [],
+            geminiHistory: Array.isArray(t.geminiHistory) ? t.geminiHistory : [],
+            needsStatelessGeminiRebuild: Boolean(t.needsStatelessGeminiRebuild),
+            roundMetrics: Array.isArray(t.roundMetrics) ? t.roundMetrics : [],
+            completedWriteKeys: Array.isArray(t.completedWriteKeys) ? t.completedWriteKeys : [],
+          });
+        }
+      }
+    }
+  } catch {
+    // Ignore corrupt task store
+  }
+}
+
+function saveTasks(): void {
+  try {
+    fs.mkdirSync(path.dirname(TASKS_STORE_PATH), { recursive: true });
+    const sorted = Array.from(taskStore.values())
+      .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+      .slice(0, MAX_PERSISTED_TASKS);
+    const tmpPath = `${TASKS_STORE_PATH}.tmp.${process.pid}`;
+    fs.writeFileSync(tmpPath, JSON.stringify({ updatedAt: new Date().toISOString(), tasks: sorted }, null, 2), 'utf8');
+    fs.renameSync(tmpPath, TASKS_STORE_PATH);
+  } catch {
+    // Non-fatal persistence error
+  }
+}
+
+function serializeTaskSummary(task: PersistedWorkspaceTask) {
+  return {
+    id: task.id,
+    space: task.space,
+    runId: task.runId,
+    title: task.title,
+    status: task.status,
+    stage: task.stage,
+    currentRound: task.currentRound,
+    requestedModel: task.requestedModel,
+    modelUsed: task.modelUsed,
+    waitUntil: task.waitUntil,
+    retryAfterSec: task.retryAfterSec,
+    errorMessage: task.errorMessage,
+    completedToolCount: task.completedToolCalls.length,
+    pendingToolCount: task.pendingToolCalls.length,
+    thoughtSignatureCount: task.thoughtSignatures?.length ?? 0,
+    completedWriteCount: task.completedWriteKeys?.length ?? 0,
+    needsStatelessGeminiRebuild: Boolean(task.needsStatelessGeminiRebuild),
+    roundMetrics: task.roundMetrics ?? [],
+    modifiedFiles: task.modifiedFiles,
+    lastSuccessfulResult: task.lastSuccessfulResult,
+    createdAt: task.createdAt,
+    updatedAt: task.updatedAt,
+  };
+}
+
+function stableStringify(val: unknown): string {
+  if (val === null || typeof val !== 'object') return JSON.stringify(val);
+  if (Array.isArray(val)) return `[${val.map((v) => stableStringify(v)).join(',')}]`;
+  const entries = Object.entries(val as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b));
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableStringify(v)}`).join(',')}}`;
+}
+
+function buildToolIdempotencyKey(round: number, name: string, args: Record<string, unknown>): {
+  key: string;
+  argsHash: string;
+} {
+  const argsHash = crypto.createHash('sha1').update(stableStringify(args)).digest('hex').slice(0, 16);
+  return {
+    key: `r${round}:${name}:${argsHash}`,
+    argsHash,
+  };
+}
+
+loadTasks();
+
+const MODEL_CAPABILITIES: ModelCapabilitySpec[] = [
+  {
+    id: 'gemini-helium',
+    provider: 'google',
+    costTier: 'free_tier',
+    contextWindow: 1_048_576,
+    supportsTools: true,
+    supportsMultimodal: true,
+    capabilitySource: 'estimated',
+    scores: { reasoning: 9, coding: 9, research: 9, writing: 8, speed: 7 },
+  },
+  {
+    id: 'gemini-3.5-flash-lite',
+    provider: 'google',
+    costTier: 'free_tier',
+    contextWindow: 1_048_576,
+    supportsTools: true,
+    supportsMultimodal: true,
+    capabilitySource: 'estimated',
+    scores: { reasoning: 6, coding: 6, research: 8, writing: 8, speed: 10 },
+  },
+  {
+    id: 'z-ai/glm-5.3:free',
+    provider: 'openrouter',
+    costTier: 'free_rotating',
+    contextWindow: 1_048_576,
+    supportsTools: true,
+    supportsMultimodal: false,
+    capabilitySource: 'estimated',
+    scores: { reasoning: 9, coding: 9, research: 8, writing: 7, speed: 6 },
+  },
+  {
+    id: 'nvidia/nemotron-3-ultra-550b-a55b:free',
+    provider: 'openrouter',
+    costTier: 'free_rotating',
+    contextWindow: 1_000_000,
+    supportsTools: true,
+    supportsMultimodal: false,
+    capabilitySource: 'estimated',
+    scores: { reasoning: 9, coding: 8, research: 8, writing: 7, speed: 5 },
+  },
+  {
+    id: 'prime-intellect/intellect-4:free',
+    provider: 'openrouter',
+    costTier: 'free_rotating',
+    contextWindow: 1_048_576,
+    supportsTools: true,
+    supportsMultimodal: false,
+    capabilitySource: 'estimated',
+    scores: { reasoning: 9, coding: 8, research: 7, writing: 6, speed: 5 },
+  },
+  {
+    id: 'nvidia/nemotron-3.5-super-vl:free',
+    provider: 'openrouter',
+    costTier: 'free_rotating',
+    contextWindow: 1_000_000,
+    supportsTools: true,
+    supportsMultimodal: true,
+    capabilitySource: 'estimated',
+    scores: { reasoning: 7, coding: 7, research: 9, writing: 7, speed: 7 },
+  },
+  {
+    id: 'nvidia/nemotron-3.5-lightning:free',
+    provider: 'openrouter',
+    costTier: 'free_rotating',
+    contextWindow: 1_000_000,
+    supportsTools: true,
+    supportsMultimodal: false,
+    capabilitySource: 'estimated',
+    scores: { reasoning: 6, coding: 6, research: 8, writing: 8, speed: 9 },
+  },
+  {
+    id: 'google/gemma-4-31b-it:free',
+    provider: 'openrouter',
+    costTier: 'free_rotating',
+    contextWindow: 262_144,
+    supportsTools: true,
+    supportsMultimodal: false,
+    capabilitySource: 'estimated',
+    scores: { reasoning: 7, coding: 8, research: 7, writing: 8, speed: 7 },
+  },
+  {
+    id: 'google/gemma-4-26b-a4b-it:free',
+    provider: 'openrouter',
+    costTier: 'free_rotating',
+    contextWindow: 262_144,
+    supportsTools: true,
+    supportsMultimodal: false,
+    capabilitySource: 'estimated',
+    scores: { reasoning: 7, coding: 7, research: 7, writing: 8, speed: 8 },
+  },
+  {
+    id: 'openrouter/free',
+    provider: 'openrouter',
+    costTier: 'free_rotating',
+    contextWindow: 200_000,
+    supportsTools: true,
+    supportsMultimodal: false,
+    capabilitySource: 'estimated',
+    scores: { reasoning: 6, coding: 6, research: 6, writing: 6, speed: 7 },
+  },
+  {
+    id: 'local-openai-compat',
+    provider: 'openai_compat',
+    costTier: 'local',
+    contextWindow: 131_072,
+    supportsTools: true,
+    supportsMultimodal: false,
+    capabilitySource: 'estimated',
+    scores: { reasoning: 7, coding: 7, research: 6, writing: 7, speed: 7 },
+  },
+];
+
+const ROLE_WEIGHTS: Record<string, { reasoning: number; coding: number; research: number; writing: number; speed: number }> = {
+  orchestrator: { reasoning: 0.4, coding: 0.25, research: 0.2, writing: 0.05, speed: 0.1 },
+  coding: { reasoning: 0.25, coding: 0.5, research: 0.1, writing: 0.05, speed: 0.1 },
+  review: { reasoning: 0.5, coding: 0.3, research: 0.1, writing: 0.05, speed: 0.05 },
+  research: { reasoning: 0.15, coding: 0.05, research: 0.45, writing: 0.1, speed: 0.25 },
+  writing: { reasoning: 0.1, coding: 0.05, research: 0.15, writing: 0.45, speed: 0.25 },
+};
+
+function recordModelSuccess(modelId: string, latencyMs?: number, usedToolCall = false): void {
+  const now = Date.now();
+  const prev = modelHealthMap.get(modelId);
+  const wasFailing = Boolean(prev && prev.consecutiveFailures > 0);
+  const history: ModelRecoveryEvent[] = [...(prev?.recoveryHistory ?? [])];
+  if (wasFailing) {
+    history.push({ timestamp: new Date(now).toISOString(), event: 'recovered' });
+  } else {
+    history.push({
+      timestamp: new Date(now).toISOString(),
+      event: usedToolCall ? 'tool_success' : 'success',
+      detail: typeof latencyMs === 'number' ? `${latencyMs}ms` : undefined,
+    });
+  }
+  const prevCount = prev?.successCount ?? 0;
+  const avgLatencyMs =
+    typeof latencyMs === 'number'
+      ? prev?.avgLatencyMs
+        ? Math.round((prev.avgLatencyMs * 0.7) + (latencyMs * 0.3))
+        : Math.round(latencyMs)
+      : prev?.avgLatencyMs;
+
+  modelHealthMap.set(modelId, {
+    lastOkAt: now,
+    lastToolCallOkAt: usedToolCall ? now : prev?.lastToolCallOkAt,
+    lastErrorAt: prev?.lastErrorAt,
+    lastErrorMsg: undefined,
+    consecutiveFailures: 0,
+    successCount: prevCount + 1,
+    failureCount: prev?.failureCount ?? 0,
+    avgLatencyMs,
+    lastLatencyMs: typeof latencyMs === 'number' ? Math.round(latencyMs) : prev?.lastLatencyMs,
+    cooldownUntil: 0,
+    retiredUntil: 0,
+    recoveryHistory: history.slice(-10),
+  });
+  saveModelState();
+}
+
+function classifyQuotaFailure(
+  status: number | undefined,
+  message: string,
+  retryAfterMs?: number,
+): 'daily_quota' | 'temporary_429' | 'credits' | 'not_found' | 'other' {
+  if (status === 404) return 'not_found';
+  if (status === 402 || /insufficient credits|payment required/i.test(message)) return 'credits';
+  if (
+    /requests per day|daily.*limit|free.?tier.*limit|quota.*exceeded.*day/i.test(message) ||
+    (typeof retryAfterMs === 'number' && retryAfterMs >= 10 * 60_000)
+  ) {
+    return 'daily_quota';
+  }
+  if (
+    status === 429 ||
+    /429|rate.?limit|resource_exhausted|too many requests|tokens?.{0,14}(limit|exhausted|exceeded)/i.test(message)
+  ) {
+    return 'temporary_429';
+  }
+  return 'other';
+}
+
+function recordModelFailure(modelId: string, status: number | undefined, message: string, retryAfterMs?: number): void {
+  const now = Date.now();
+  const prev = modelHealthMap.get(modelId) ?? {
+    consecutiveFailures: 0,
+    successCount: 0,
+    failureCount: 0,
+    cooldownUntil: 0,
+    retiredUntil: 0,
+    recoveryHistory: [],
+  };
+  const failures = prev.consecutiveFailures + 1;
+  let cooldownUntil = prev.cooldownUntil;
+  let quotaExhaustedUntil = prev.quotaExhaustedUntil;
+  let quotaReason = prev.quotaReason;
+  let retiredUntil = prev.retiredUntil;
+  let evType: ModelRecoveryEvent['event'] = 'failure';
+
+  const failureKind = classifyQuotaFailure(status, message, retryAfterMs);
+  if (failureKind === 'not_found') {
+    retiredUntil = now + 30 * 60 * 1000;
+    evType = 'retired';
+  } else if (failureKind === 'credits') {
+    cooldownUntil = now + 15 * 60 * 1000;
+    evType = 'cooldown';
+  } else if (failureKind === 'daily_quota') {
+    const delay = retryAfterMs && retryAfterMs > 60_000 ? retryAfterMs : 60 * 60 * 1000;
+    cooldownUntil = now + delay;
+    quotaExhaustedUntil = cooldownUntil;
+    quotaReason = message.slice(0, 160);
+    evType = 'daily_quota';
+  } else if (failureKind === 'temporary_429') {
+    const backoff = Math.min(5 * 60 * 1000, 15_000 * Math.pow(2, Math.min(failures - 1, 4)));
+    cooldownUntil = now + Math.max(retryAfterMs ?? 0, backoff);
+    evType = 'cooldown';
+  } else if (failures >= 3) {
+    cooldownUntil = now + 60_000;
+    evType = 'cooldown';
+  }
+  const history: ModelRecoveryEvent[] = [
+    ...prev.recoveryHistory,
+    {
+      timestamp: new Date(now).toISOString(),
+      event: evType,
+      detail: `${status ? `HTTP ${status}: ` : ''}${message.slice(0, 90)}`,
+    },
+  ].slice(-10);
+
+  modelHealthMap.set(modelId, {
+    lastOkAt: prev.lastOkAt,
+    lastToolCallOkAt: prev.lastToolCallOkAt,
+    lastErrorAt: now,
+    lastErrorMsg: message.slice(0, 200),
+    consecutiveFailures: failures,
+    successCount: prev.successCount,
+    failureCount: prev.failureCount + 1,
+    avgLatencyMs: prev.avgLatencyMs,
+    lastLatencyMs: prev.lastLatencyMs,
+    cooldownUntil,
+    quotaExhaustedUntil,
+    quotaReason,
+    retiredUntil,
+    recoveryHistory: history,
+  });
+  saveModelState();
+}
+
+function getCapabilitySpec(modelId: string): ModelCapabilitySpec | undefined {
+  return MODEL_CAPABILITIES.find((m) => m.id === modelId);
+}
+
+function getBackendAvailability() {
+  const openrouterKey = process.env.OPENROUTER_API_KEY?.trim() ?? '';
+  const compatUrl = process.env.OPENAI_COMPAT_BASE_URL?.trim() ?? '';
+  const compatModel = process.env.OPENAI_COMPAT_MODEL?.trim() ?? '';
+  return {
+    google: Boolean(process.env.GEMINI_API_KEY?.trim()),
+    openrouter: Boolean(openrouterKey),
+    openaiCompat: Boolean(compatUrl),
+    openaiCompatModel: compatModel || undefined,
+  };
+}
+
+type ModelIdentityClass =
+  | 'target_gpt63_astra'
+  | 'earlier_astra_variant'
+  | 'prism_other'
+  | 'third_party_api'
+  | 'local_model'
+  | 'emulated_interface';
+
+function classifyModelIdentity(modelId: string): {
+  kind: ModelIdentityClass;
+  label: string;
+  isOpenAiOrPrismTarget: boolean;
+} {
+  const lower = modelId.trim().toLowerCase();
+  if (lower === 'gpt-6.3-astra' || lower.startsWith('gpt-6.3-astra-') || lower === 'openai/gpt-6.3-astra') {
+    return { kind: 'target_gpt63_astra', label: 'GPT-6.3 Astra (exact target)', isOpenAiOrPrismTarget: true };
+  }
+  if (lower === 'prism-astra' || lower.startsWith('prism-astra:') || lower === 'gpt-6-astra' || lower === 'gpt-6.2-astra' || lower.includes('astra')) {
+    return { kind: 'earlier_astra_variant', label: 'Earlier Astra variant / Prism alias', isOpenAiOrPrismTarget: true };
+  }
+  if (lower.startsWith('prism-') || lower === 'gpt-5.6-sol' || lower === 'gpt-5.6-terra') {
+    return { kind: 'prism_other', label: 'Other Prism model', isOpenAiOrPrismTarget: true };
+  }
+  if (lower === 'local-openai-compat') {
+    return { kind: 'local_model', label: 'Local / OpenAI-compatible model', isOpenAiOrPrismTarget: false };
+  }
+  if (lower.includes('/') || lower.startsWith('gemini-') || lower.startsWith('antigravity-') || lower.startsWith('deep-research-')) {
+    return { kind: 'third_party_api', label: 'Third-party API model', isOpenAiOrPrismTarget: false };
+  }
+  return { kind: 'emulated_interface', label: 'Emulated / custom interface ID', isOpenAiOrPrismTarget: false };
+}
+
+function getModelProvider(modelId: string): 'google' | 'openrouter' | 'openai_compat' {
+  if (modelId === 'local-openai-compat') return 'openai_compat';
+  if (modelId.includes('/')) return 'openrouter';
+  return 'google';
+}
+
+function isModelAvailable(modelId: string): boolean {
+  const avail = getBackendAvailability();
+  const provider = getModelProvider(modelId);
+  if (provider === 'google') return avail.google;
+  if (provider === 'openrouter') return avail.openrouter;
+  return avail.openaiCompat;
+}
+
+function mapSlugToStrength(slug: string): string {
+  if (slug === 'coder') return 'coding';
+  if (slug === 'reviewer') return 'review';
+  if (slug === 'researcher') return 'research';
+  if (slug === 'writer') return 'writing';
+  return 'orchestrator';
+}
+
+function isVerificationExpired(entry: ModelVerificationEntry, now = Date.now()): boolean {
+  const exp = Date.parse(entry.expiresAt);
+  if (!Number.isNaN(exp)) return now > exp;
+  return now - Date.parse(entry.verifiedAt) > VERIFICATION_PASS_TTL_MS;
+}
+
+function scoreModelForRole(spec: ModelCapabilitySpec, roleSlug: string): number {
+  const strength = mapSlugToStrength(roleSlug);
+  const w = ROLE_WEIGHTS[strength] ?? ROLE_WEIGHTS.orchestrator;
+  let score =
+    spec.scores.reasoning * w.reasoning +
+    spec.scores.coding * w.coding +
+    spec.scores.research * w.research +
+    spec.scores.writing * w.writing +
+    spec.scores.speed * w.speed;
+  const health = modelHealthMap.get(spec.id);
+  const verified = verificationStore.get(spec.id);
+  if (verified && !isVerificationExpired(verified)) {
+    if (verified.checks.inference === 'passed') score += 0.6;
+    if (verified.checks.structuredToolCall === 'passed') score += 0.6;
+    if (verified.checks.multiRoundToolCall === 'passed') score += 0.5;
+    if (verified.checks.inference === 'failed') score -= 4.0;
+    if (verified.checks.structuredToolCall === 'failed') score -= 1.5;
+    // Favor actually measured lower latency for speed-weighted roles
+    const lat = verified.latencyBreakdown.inferenceMs ?? verified.latencyMs;
+    if (typeof lat === 'number' && (strength === 'research' || strength === 'writing')) {
+      if (lat < 5000) score += 0.8;
+      else if (lat > 15_000) score -= 0.7;
+    }
+  }
+  if (health) {
+    const total = health.successCount + health.failureCount;
+    if (total >= 2) {
+      const rate = health.successCount / total;
+      score += (rate - 0.5) * 1.2;
+    }
+    if (health.consecutiveFailures > 0) {
+      score -= Math.min(2.5, health.consecutiveFailures * 0.6);
+    }
+  }
+  if (spec.id === 'openrouter/free') {
+    score -= 1.0; // keep meta-router as final OpenRouter fallback
+  }
+  return score;
+}
+
+class ProviderUnavailableError extends Error {
+  status = 429;
+  retryAfterMs?: number;
+  waitUntil?: string;
+  constructor(message: string, retryAfterMs?: number) {
+    super(message);
+    this.name = 'ProviderUnavailableError';
+    this.retryAfterMs = retryAfterMs;
+    if (typeof retryAfterMs === 'number' && retryAfterMs > 0) {
+      this.waitUntil = new Date(Date.now() + retryAfterMs).toISOString();
+    }
+  }
+}
+
+function getActiveModelCooldownMs(modelId: string, now = Date.now()): number {
+  const health = modelHealthMap.get(modelId);
+  if (!health) return 0;
+  const until = Math.max(health.cooldownUntil || 0, health.quotaExhaustedUntil || 0, health.retiredUntil || 0);
+  return until > now ? until - now : 0;
+}
+
+function buildModelCandidates(
+  roleSlug: string,
+  primaryModelId: string,
+  autoRouteEnabled: boolean,
+  freeOnlyRouting: boolean,
+  opts?: { requireTools?: boolean; requireMultimodal?: boolean },
+): string[] {
+  const now = Date.now();
+  const candidates: string[] = [];
+  const isPaidBlocked = (id: string) =>
+    freeOnlyRouting && (id.startsWith('gemini-4-') || id.startsWith('antigravity-') || id.startsWith('deep-research-'));
+
+  const isHealthyAndCapable = (id: string, isExplicitPrimary: boolean): boolean => {
+    if (isPaidBlocked(id) || !isModelAvailable(id)) return false;
+    const health = modelHealthMap.get(id);
+    if (health) {
+      const blockedUntil = Math.max(health.retiredUntil || 0, health.cooldownUntil || 0, health.quotaExhaustedUntil || 0);
+      // Respect active cooldowns & quota exhaustion even for the primary model when auto-routing is enabled,
+      // or whenever a daily quota ceiling has been recorded.
+      if (blockedUntil > now) {
+        const isDailyQuota = (health.quotaExhaustedUntil ?? 0) > now;
+        if (!isExplicitPrimary || autoRouteEnabled || isDailyQuota) {
+          return false;
+        }
+      }
+    }
+    const spec = getCapabilitySpec(id);
+    if (spec && !isExplicitPrimary) {
+      const verified = verificationStore.get(id);
+      const fresh = verified && !isVerificationExpired(verified, now);
+      if (opts?.requireTools) {
+        if (!spec.supportsTools) return false;
+        if (fresh && verified.checks.structuredToolCall === 'failed') return false;
+      }
+      if (opts?.requireMultimodal && !spec.supportsMultimodal) return false;
+    }
+    return true;
+  };
+
+  if (primaryModelId && isHealthyAndCapable(primaryModelId, true)) {
+    candidates.push(primaryModelId);
+  }
+
+  if (autoRouteEnabled) {
+    const ranked = MODEL_CAPABILITIES.filter(
+      (spec) => spec.id !== primaryModelId && isHealthyAndCapable(spec.id, false),
+    )
+      .map((spec) => ({ id: spec.id, score: scoreModelForRole(spec, roleSlug) }))
+      .sort((a, b) => b.score - a.score);
+    for (const item of ranked) {
+      if (!candidates.includes(item.id)) candidates.push(item.id);
+    }
+  }
+
+  if (candidates.length === 0) {
+    const fallback = isPaidBlocked(primaryModelId) ? DEFAULT_MODEL_NAME : primaryModelId || DEFAULT_MODEL_NAME;
+    candidates.push(fallback);
+  }
+  return candidates;
+}
+
+function isImmediateFailoverError(err: unknown): boolean {
+  const status = (err as { status?: number; code?: number })?.status ?? (err as { code?: number })?.code;
+  if (status === 402 || status === 404) return true;
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  if (classifyQuotaFailure(status, msg, parseRetryDelayFromError(err)) === 'daily_quota') {
+    return true;
+  }
+  return /\b(402|404)\b|no endpoints found|model not found|insufficient credits|payment required/i.test(msg);
+}
+
+function isRateLimitOrQuotaError(err: unknown): boolean {
+  if (err instanceof ProviderUnavailableError) return true;
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  const status = (err as { status?: number; code?: number })?.status ?? (err as { code?: number })?.code;
+  if (status === 429) return true;
+  return /429|rate.?limit|quota|resource_exhausted|too many requests|tokens?.{0,14}(limit|exhausted|exceeded)|overloaded|temporarily unavailable/i.test(
+    msg,
+  );
+}
+
+function parseRetryAfterMs(headerVal: string | null): number | undefined {
+  if (!headerVal) return undefined;
+  const trimmed = headerVal.trim();
+  const secs = Number(trimmed);
+  if (Number.isFinite(secs) && secs >= 0) {
+    return Math.round(secs * 1000);
+  }
+  const dateMs = Date.parse(trimmed);
+  if (!Number.isNaN(dateMs)) {
+    return Math.max(0, dateMs - Date.now());
+  }
+  return undefined;
+}
+
+function parseRetryDelayFromMessage(message: string): number | undefined {
+  if (!message) return undefined;
+  // Matches Google messages like "Please retry in 20h41m44s" or "retry in 42s" or "1m30s"
+  const hmsMatch = message.match(/retry\s+in\s+(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?/i);
+  if (hmsMatch && (hmsMatch[1] || hmsMatch[2] || hmsMatch[3])) {
+    const hours = Number(hmsMatch[1] ?? 0);
+    const mins = Number(hmsMatch[2] ?? 0);
+    const secs = Number(hmsMatch[3] ?? 0);
+    const totalMs = Math.round(((hours * 3600) + (mins * 60) + secs) * 1000);
+    if (totalMs > 0) return totalMs;
+  }
+  const jsonDelay = message.match(/retryDelay["']?\s*[:=]\s*["']?(\d+(?:\.\d+)?)s/i);
+  if (jsonDelay?.[1]) {
+    return Math.round(Number(jsonDelay[1]) * 1000);
+  }
+  return undefined;
+}
+
+function parseRetryDelayFromError(err: unknown): number | undefined {
+  const explicit = (err as { retryAfterMs?: number } | null)?.retryAfterMs;
+  if (typeof explicit === 'number' && explicit > 0) return explicit;
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return parseRetryDelayFromMessage(msg);
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function extractTextFromPendingInput(pendingInput: unknown): string {
+  if (typeof pendingInput === 'string') return pendingInput;
+  if (Array.isArray(pendingInput)) {
+    const parts: string[] = [];
+    for (const item of pendingInput) {
+      if (item && typeof item === 'object') {
+        const obj = item as Record<string, unknown>;
+        if (typeof obj.text === 'string') parts.push(obj.text);
+        else if (typeof obj.content === 'string') parts.push(obj.content);
+        else if (obj.type === 'function_result' && obj.result !== undefined) {
+          parts.push(`Tool result (${String(obj.name ?? 'tool')}): ${JSON.stringify(obj.result).slice(0, 8000)}`);
+        }
+      }
+    }
+    return parts.join('\n\n') || 'Continue based on the previous steps.';
+  }
+  return String(pendingInput ?? '');
+}
+
+type OpenAiToolCall = CompatToolCall;
+
+type OpenAiCompatMessage = CompatChatMessage;
+
+function toOpenAiFunctionTools(tools?: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
+  if (!Array.isArray(tools)) return [];
+  const converted: Array<Record<string, unknown>> = [];
+  for (const t of tools) {
+    if (t?.type === 'function' && typeof t.name === 'string' && t.name.trim()) {
+      converted.push({
+        type: 'function',
+        function: {
+          name: t.name.trim(),
+          description: typeof t.description === 'string' ? t.description : '',
+          parameters:
+            t.parameters && typeof t.parameters === 'object'
+              ? t.parameters
+              : { type: 'object', properties: {} },
+        },
+      });
+    }
+  }
+  return converted;
+}
+
+function safeParseToolArgs(raw: string | undefined): Record<string, unknown> {
+  if (!raw || typeof raw !== 'string') return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+interface NormalizedInteractionResult {
+  id?: string;
+  output_text?: string;
+  steps?: Array<Record<string, unknown>>;
+  usage?: {
+    total_input_tokens?: number;
+    total_output_tokens?: number;
+    total_thought_tokens?: number;
+    total_tokens?: number;
+  };
+  modelUsed: string;
+  fallbackReason?: string;
+  openAiAssistantMsg?: OpenAiCompatMessage;
+  thoughtSignatures?: ThoughtSignatureRecord[];
+  metrics?: {
+    startedAt: string;
+    completedAt: string;
+    firstTokenMs: number | null;
+    completionMs: number;
+    retries: number;
+    backoffMs: number;
+    thinkingTokens: number;
+    timeoutMs: number;
+    timedOut: boolean;
+  };
+}
+
+async function consumeGeminiInteractionStream(params: {
+  ai: GoogleGenAI;
+  payload: Record<string, unknown>;
+  modelId: string;
+  timeoutMs: number;
+  isClientClosed: () => boolean;
+}): Promise<{
+  interaction: Omit<NormalizedInteractionResult, 'modelUsed'>;
+  startedAt: string;
+  completedAt: string;
+  firstTokenMs: number | null;
+  completionMs: number;
+  thinkingTokens: number;
+}> {
+  const { ai, payload, modelId, timeoutMs, isClientClosed } = params;
+  const startedAt = new Date().toISOString();
+  const t0 = Date.now();
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort(new ModelTimeoutError(modelId, timeoutMs));
+  }, timeoutMs);
+
+  let firstTokenMs: number | null = null;
+  let completedInteraction: Record<string, unknown> | undefined;
+  let latestUsage: Record<string, unknown> | undefined;
+  let interactionId: string | undefined;
+  const stepsByIndex = new Map<number, Record<string, unknown>>();
+  const textByIndex = new Map<number, string>();
+  const argsJsonByIndex = new Map<number, string>();
+
+  try {
+    const stream = (await ai.interactions.create(
+      { ...payload, stream: true } as Parameters<typeof ai.interactions.create>[0],
+      {
+        timeout_ms: timeoutMs,
+        fetch_options: { signal: controller.signal },
+      },
+    )) as unknown as AsyncIterable<{
+      event_type?: string;
+      index?: number;
+      step?: Record<string, unknown>;
+      delta?: Record<string, unknown>;
+      metadata?: { total_usage?: Record<string, unknown> };
+      usage?: Record<string, unknown>;
+      interaction?: Record<string, unknown>;
+      error?: { message?: string; code?: string | number };
+    }>;
+
+    for await (const ev of stream) {
+      if (isClientClosed() || timedOut) {
+        if (timedOut) throw new ModelTimeoutError(modelId, timeoutMs);
+        throw new Error('Client disconnected.');
+      }
+
+      if (ev?.event_type === 'error') {
+        const err = new Error(ev.error?.message || 'Gemini interaction stream error');
+        if (ev.error?.code) (err as { code?: string | number }).code = ev.error.code;
+        throw err;
+      }
+
+      if (ev?.interaction?.id && typeof ev.interaction.id === 'string') {
+        interactionId = ev.interaction.id;
+      }
+      if (ev?.interaction?.usage && typeof ev.interaction.usage === 'object') {
+        latestUsage = ev.interaction.usage as Record<string, unknown>;
+      }
+      if (ev?.usage) {
+        latestUsage = ev.usage;
+      }
+      if (ev?.metadata?.total_usage) {
+        latestUsage = ev.metadata.total_usage;
+      }
+
+      if (ev?.event_type === 'interaction.completed' && ev.interaction) {
+        completedInteraction = ev.interaction;
+      } else if (ev?.event_type === 'step.start' && typeof ev.index === 'number' && ev.step) {
+        stepsByIndex.set(ev.index, { ...ev.step });
+      } else if (ev?.event_type === 'step.delta' && typeof ev.index === 'number' && ev.delta) {
+        const delta = ev.delta;
+        const dType = String(delta.type ?? '');
+        if (
+          firstTokenMs === null &&
+          (dType === 'text' || dType === 'thought_summary' || dType === 'arguments_delta' || dType === 'thought_signature')
+        ) {
+          firstTokenMs = Date.now() - t0;
+        }
+        const existing = stepsByIndex.get(ev.index) ?? { type: dType === 'text' ? 'model_output' : 'thought' };
+        if (dType === 'text' && typeof delta.text === 'string') {
+          textByIndex.set(ev.index, (textByIndex.get(ev.index) ?? '') + delta.text);
+          existing.type = 'model_output';
+          existing.content = [{ type: 'text', text: textByIndex.get(ev.index) }];
+        } else if (dType === 'thought_signature' && typeof delta.signature === 'string') {
+          existing.signature = delta.signature;
+        } else if (dType === 'arguments_delta' && typeof delta.arguments === 'string') {
+          const nextJson = (argsJsonByIndex.get(ev.index) ?? '') + delta.arguments;
+          argsJsonByIndex.set(ev.index, nextJson);
+          try {
+            existing.arguments = JSON.parse(nextJson);
+          } catch {
+            // wait for complete JSON chunk
+          }
+        }
+        stepsByIndex.set(ev.index, existing);
+      }
+    }
+
+    if (timedOut) {
+      throw new ModelTimeoutError(modelId, timeoutMs);
+    }
+
+    const completedAt = new Date().toISOString();
+    const completionMs = Date.now() - t0;
+    const completedSteps = Array.isArray(completedInteraction?.steps)
+      ? (completedInteraction.steps as Array<Record<string, unknown>>)
+      : Array.from(stepsByIndex.entries())
+          .sort(([a], [b]) => a - b)
+          .map(([, step]) => step);
+    const finalUsage = (completedInteraction?.usage ?? latestUsage) as
+      | {
+          total_input_tokens?: number;
+          total_output_tokens?: number;
+          total_thought_tokens?: number;
+          total_tokens?: number;
+        }
+      | undefined;
+
+    return {
+      interaction: {
+        id: (completedInteraction?.id as string | undefined) ?? interactionId,
+        output_text:
+          (completedInteraction?.output_text as string | undefined) ??
+          (Array.from(textByIndex.values()).join('') || undefined),
+        steps: completedSteps,
+        usage: finalUsage,
+      },
+      startedAt,
+      completedAt,
+      firstTokenMs,
+      completionMs,
+      thinkingTokens: Number(finalUsage?.total_thought_tokens ?? 0),
+    };
+  } catch (err) {
+    if (timedOut || isTimeoutError(err)) {
+      throw new ModelTimeoutError(modelId, timeoutMs);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function callOpenAiCompatChat(params: {
+  provider: 'openrouter' | 'openai_compat';
+  modelId: string;
+  systemInstruction: string;
+  userText: string;
+  messages?: OpenAiCompatMessage[];
+  tools?: Array<Record<string, unknown>>;
+  maxTokens?: number;
+  temperature?: number;
+  timeoutMs?: number;
+}): Promise<NormalizedInteractionResult> {
+  const { provider, modelId, systemInstruction, userText, messages, tools, maxTokens, temperature, timeoutMs } = params;
+  const effectiveTimeoutMs = getModelTimeoutMs(modelId, timeoutMs);
+  const startedAt = new Date().toISOString();
+  const t0 = Date.now();
+  const isOpenRouter = provider === 'openrouter';
+  const baseUrl = isOpenRouter
+    ? 'https://openrouter.ai/api/v1'
+    : (process.env.OPENAI_COMPAT_BASE_URL?.trim() ?? '').replace(/\/+$/, '');
+  if (!baseUrl) {
+    throw new Error(`${provider} endpoint is not configured on the server.`);
+  }
+  const apiKey = isOpenRouter
+    ? process.env.OPENROUTER_API_KEY?.trim() ?? ''
+    : process.env.OPENAI_COMPAT_API_KEY?.trim() ?? '';
+  const resolvedModel = isOpenRouter
+    ? modelId
+    : process.env.OPENAI_COMPAT_MODEL?.trim() || 'default';
+
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+
+  const rawMsgList: OpenAiCompatMessage[] =
+    messages && messages.length > 0
+      ? messages
+      : [
+          { role: 'system', content: systemInstruction },
+          { role: 'user', content: userText },
+        ];
+  // Strip Gemini thought signatures and developer-role signature carriers for all non-Gemini endpoints
+  const msgList = stripThoughtSignaturesFromMessages(rawMsgList, provider);
+
+  const body: Record<string, unknown> = stripSignatureFieldsDeep({
+    model: resolvedModel,
+    messages: msgList,
+  });
+  const openAiTools = toOpenAiFunctionTools(tools);
+  if (openAiTools.length > 0) {
+    body.tools = openAiTools;
+    body.tool_choice = 'auto';
+  }
+  if (maxTokens) body.max_tokens = Math.min(maxTokens, 16384);
+  if (typeof temperature === 'number') body.temperature = temperature;
+
+  let response: globalThis.Response;
+  try {
+    response = await fetch(`${baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(effectiveTimeoutMs),
+    });
+  } catch (err) {
+    if (isTimeoutError(err)) {
+      throw new ModelTimeoutError(modelId, effectiveTimeoutMs);
+    }
+    throw err;
+  }
+  if (!response.ok) {
+    const errText = await response.text().catch(() => '');
+    const err = new Error(`${provider} HTTP ${response.status}: ${errText.slice(0, 220)}`);
+    const meta = err as { status?: number; retryAfterMs?: number };
+    meta.status = response.status;
+    if (response.status === 429) {
+      meta.retryAfterMs = parseRetryAfterMs(response.headers.get('retry-after'));
+    }
+    throw err;
+  }
+  const data = (await response.json()) as {
+    id?: string;
+    choices?: Array<{
+      message?: {
+        content?: string | null;
+        tool_calls?: OpenAiToolCall[];
+      };
+    }>;
+    usage?: {
+      prompt_tokens?: number;
+      completion_tokens?: number;
+      total_tokens?: number;
+      completion_tokens_details?: { reasoning_tokens?: number };
+    };
+  };
+  const completedAt = new Date().toISOString();
+  const completionMs = Date.now() - t0;
+  const msg = data.choices?.[0]?.message;
+  const outputText = typeof msg?.content === 'string' ? msg.content : '';
+  const rawToolCalls = Array.isArray(msg?.tool_calls) ? msg!.tool_calls! : [];
+  const normalizedSteps: Array<Record<string, unknown>> = [];
+  for (const tc of rawToolCalls) {
+    if (tc?.type === 'function' && tc.function?.name) {
+      normalizedSteps.push({
+        type: 'function_call',
+        id: tc.id || `oai-call-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: tc.function.name,
+        arguments: safeParseToolArgs(tc.function.arguments),
+      });
+    }
+  }
+  if (outputText) {
+    normalizedSteps.push({ type: 'model_output', text: outputText });
+  }
+  const openAiAssistantMsg: OpenAiCompatMessage | undefined =
+    rawToolCalls.length > 0
+      ? { role: 'assistant', content: outputText || null, tool_calls: rawToolCalls }
+      : outputText
+        ? { role: 'assistant', content: outputText }
+        : undefined;
+  const thinkingTokens = Number(data.usage?.completion_tokens_details?.reasoning_tokens ?? 0);
+
+  return {
+    id: undefined,
+    output_text: outputText,
+    steps: normalizedSteps,
+    usage: data.usage
+      ? {
+          total_input_tokens: Number(data.usage.prompt_tokens ?? 0),
+          total_output_tokens: Number(data.usage.completion_tokens ?? 0),
+          total_thought_tokens: thinkingTokens,
+          total_tokens: Number(data.usage.total_tokens ?? 0),
+        }
+      : undefined,
+    modelUsed: modelId,
+    openAiAssistantMsg,
+    metrics: {
+      startedAt,
+      completedAt,
+      firstTokenMs: null,
+      completionMs,
+      retries: 0,
+      backoffMs: 0,
+      thinkingTokens,
+      timeoutMs: effectiveTimeoutMs,
+      timedOut: false,
+    },
+  };
+}
+
+async function callModelWithBackoffAndFallback(params: {
+  ai: GoogleGenAI;
+  candidates: string[];
+  basePayload: Record<string, unknown>;
+  engineMode: 'model' | 'agent';
+  rawThinking: string;
+  systemInstruction: string;
+  pendingInput: unknown;
+  priorOutput?: string;
+  openAiMessages?: OpenAiCompatMessage[];
+  geminiHistory?: Array<Record<string, unknown>>;
+  needsStatelessGeminiRebuild?: boolean;
+  timeoutOverrideMs?: number;
+  tools?: Array<Record<string, unknown>>;
+  persona?: PersonaInput;
+  res: Response;
+  round: number;
+  label: string;
+  isClientClosed: () => boolean;
+}): Promise<NormalizedInteractionResult> {
+  const {
+    ai,
+    candidates,
+    basePayload,
+    engineMode,
+    rawThinking,
+    systemInstruction,
+    pendingInput,
+    priorOutput,
+    openAiMessages,
+    geminiHistory,
+    needsStatelessGeminiRebuild,
+    timeoutOverrideMs,
+    tools,
+    persona,
+    res,
+    round,
+    label,
+    isClientClosed,
+  } = params;
+
+  let lastError: unknown;
+  let lastFailReason: string | undefined;
+  const maxRetriesPerModel = 2;
+  const now = Date.now();
+  let minCooldownRemainingMs: number | undefined;
+  let totalRetries = 0;
+  let totalBackoffMs = 0;
+
+  for (let i = 0; i < candidates.length; i++) {
+    const candidateId = candidates[i];
+    const provider = getModelProvider(candidateId);
+    const timeoutMs = getModelTimeoutMs(candidateId, timeoutOverrideMs);
+    const isFallback = i > 0;
+
+    // Respect active cooldown / daily quota exhaustion without hammering the provider
+    const cooldownLeft = getActiveModelCooldownMs(candidateId, now);
+    if (cooldownLeft > 0) {
+      if (minCooldownRemainingMs === undefined || cooldownLeft < minCooldownRemainingMs) {
+        minCooldownRemainingMs = cooldownLeft;
+      }
+      lastFailReason = `active cooldown (${Math.ceil(cooldownLeft / 1000)}s remaining)`;
+      continue;
+    }
+
+    if (isFallback) {
+      sendSse(res, 'step', {
+        id: `route-fb-${Date.now()}-${i}`,
+        type: 'mcp_route',
+        title: `Auto-fallback to ${candidateId}`,
+        summary: `${label}: switched from ${candidates[i - 1]}${lastFailReason ? ` (${lastFailReason})` : ''}.`,
+        timestamp: new Date().toISOString(),
+        turn: round,
+      });
+    }
+
+    for (let attempt = 0; attempt <= maxRetriesPerModel; attempt++) {
+      if (isClientClosed()) throw new Error('Client disconnected.');
+      if (attempt > 0) totalRetries += 1;
+      try {
+        if (provider === 'google') {
+          const payload: Record<string, unknown> = { ...basePayload };
+          if (engineMode === 'agent') {
+            payload.agent = candidateId;
+          } else {
+            payload.model = candidateId;
+            const resolvedThinking = resolveThinkingLevel(candidateId, rawThinking);
+            const genConfig: Record<string, unknown> = {};
+            if (resolvedThinking) genConfig.thinking_level = resolvedThinking;
+            if (persona?.maxOutputTokens) genConfig.max_output_tokens = persona.maxOutputTokens;
+            if (typeof persona?.temperature === 'number' && supportsSamplingParams(candidateId)) {
+              genConfig.temperature = persona.temperature;
+            }
+            if (Object.keys(genConfig).length > 0) {
+              payload.generation_config = genConfig;
+            } else {
+              delete payload.generation_config;
+            }
+          }
+
+          // When returning to Gemini after a non-Gemini answer, rebuild history statelessly
+          // (no stale previous_interaction_id) while preserving valid Gemini thought signatures.
+          if (needsStatelessGeminiRebuild && engineMode === 'model') {
+            delete payload.previous_interaction_id;
+            payload.system_instruction = systemInstruction;
+            if (Array.isArray(geminiHistory) && geminiHistory.length > 0) {
+              payload.input = buildStatelessGeminiInput(geminiHistory, pendingInput);
+            }
+          } else if (isFallback && payload.previous_interaction_id) {
+            delete payload.previous_interaction_id;
+            if (!payload.system_instruction && engineMode === 'model') {
+              payload.system_instruction = systemInstruction;
+            }
+            if (Array.isArray(geminiHistory) && geminiHistory.length > 0) {
+              payload.input = buildStatelessGeminiInput(geminiHistory, pendingInput);
+            } else if (Array.isArray(pendingInput)) {
+              const ctxSummary = priorOutput
+                ? `Prior assistant progress:\n${priorOutput.slice(-3000)}\n\n`
+                : '';
+              payload.input = `${ctxSummary}Latest tool execution results:\n${extractTextFromPendingInput(pendingInput)}`;
+            }
+          }
+
+          let result: Omit<NormalizedInteractionResult, 'modelUsed'>;
+          let startedAt = new Date().toISOString();
+          let completedAt = startedAt;
+          let firstTokenMs: number | null = null;
+          let completionMs = 0;
+          let thinkingTokens = 0;
+
+          if (engineMode === 'model') {
+            const streamed = await consumeGeminiInteractionStream({
+              ai,
+              payload,
+              modelId: candidateId,
+              timeoutMs,
+              isClientClosed,
+            });
+            result = streamed.interaction;
+            startedAt = streamed.startedAt;
+            completedAt = streamed.completedAt;
+            firstTokenMs = streamed.firstTokenMs;
+            completionMs = streamed.completionMs;
+            thinkingTokens = streamed.thinkingTokens;
+          } else {
+            const tCall = Date.now();
+            const controller = new AbortController();
+            let timedOut = false;
+            const timer = setTimeout(() => {
+              timedOut = true;
+              controller.abort(new ModelTimeoutError(candidateId, timeoutMs));
+            }, timeoutMs);
+            try {
+              result = (await ai.interactions.create(
+                payload as Parameters<typeof ai.interactions.create>[0],
+                { timeout_ms: timeoutMs, fetch_options: { signal: controller.signal } },
+              )) as unknown as Omit<NormalizedInteractionResult, 'modelUsed'>;
+              completedAt = new Date().toISOString();
+              completionMs = Date.now() - tCall;
+              thinkingTokens = Number(result.usage?.total_thought_tokens ?? 0);
+            } catch (err) {
+              if (timedOut || isTimeoutError(err)) throw new ModelTimeoutError(candidateId, timeoutMs);
+              throw err;
+            } finally {
+              clearTimeout(timer);
+            }
+          }
+
+          const resultSteps = Array.isArray(result.steps) ? result.steps : [];
+          const usedTool = resultSteps.some((s) => s?.type === 'function_call');
+          const thoughtSignatures = extractGeminiThoughtSignatures(resultSteps, round, result.id);
+          const cleanAssistantText = extractModelOutputText(resultSteps) || result.output_text || '';
+          recordModelSuccess(candidateId, completionMs, usedTool);
+          return {
+            ...result,
+            modelUsed: candidateId,
+            fallbackReason: isFallback ? lastFailReason : undefined,
+            thoughtSignatures: thoughtSignatures.length > 0 ? thoughtSignatures : undefined,
+            openAiAssistantMsg: buildSanitizedAssistantMsgFromSteps(resultSteps, cleanAssistantText),
+            metrics: {
+              startedAt,
+              completedAt,
+              firstTokenMs,
+              completionMs,
+              retries: totalRetries,
+              backoffMs: totalBackoffMs,
+              thinkingTokens,
+              timeoutMs,
+              timedOut: false,
+            },
+          };
+        }
+
+        const sanitizedMessages = openAiMessages
+          ? stripThoughtSignaturesFromMessages(openAiMessages, provider)
+          : undefined;
+        const result = await callOpenAiCompatChat({
+          provider,
+          modelId: candidateId,
+          systemInstruction,
+          userText: extractTextFromPendingInput(pendingInput),
+          messages: sanitizedMessages,
+          tools,
+          maxTokens: persona?.maxOutputTokens,
+          temperature: persona?.temperature,
+          timeoutMs,
+        });
+        const usedTool = Array.isArray(result.steps) && result.steps.some((s) => s?.type === 'function_call');
+        recordModelSuccess(candidateId, result.metrics?.completionMs ?? 0, usedTool);
+        return {
+          ...result,
+          thoughtSignatures: undefined,
+          fallbackReason: isFallback ? lastFailReason : undefined,
+          metrics: result.metrics
+            ? {
+                ...result.metrics,
+                retries: totalRetries,
+                backoffMs: totalBackoffMs,
+              }
+            : undefined,
+        };
+      } catch (err) {
+        lastError = err;
+        const status = (err as { status?: number; code?: number })?.status ?? (err as { code?: number })?.code;
+        const retryAfterMs = parseRetryDelayFromError(err);
+        const msg = err instanceof Error ? err.message : String(err ?? 'Unknown error');
+        recordModelFailure(candidateId, status, msg, retryAfterMs);
+        lastFailReason = isTimeoutError(err)
+          ? `Timeout (${Math.round(timeoutMs / 1000)}s)`
+          : status
+            ? `HTTP ${status}`
+            : msg.slice(0, 90);
+        if (typeof retryAfterMs === 'number' && retryAfterMs > 0) {
+          if (minCooldownRemainingMs === undefined || retryAfterMs < minCooldownRemainingMs) {
+            minCooldownRemainingMs = retryAfterMs;
+          }
+        }
+
+        // Never blindly retry a timed-out call; let caller persist/recover without repeating writes
+        if (isTimeoutError(err)) {
+          sendSse(res, 'status', {
+            phase: `${candidateId} timed out after ${Math.round(timeoutMs / 1000)}s; stopping attempt cleanly.`,
+            round,
+          });
+          break;
+        }
+        if (isImmediateFailoverError(err)) {
+          sendSse(res, 'status', {
+            phase: `${candidateId} quota reached or unavailable; switching model...`,
+            round,
+          });
+          break;
+        }
+        const retryable = isRateLimitOrQuotaError(err);
+        if (!retryable) break;
+        if (typeof retryAfterMs === 'number' && retryAfterMs > 15_000) {
+          sendSse(res, 'status', {
+            phase: `Rate limit on ${candidateId} (Retry-After ${Math.round(retryAfterMs / 1000)}s); failing over...`,
+            round,
+          });
+          break;
+        }
+        if (attempt < maxRetriesPerModel) {
+          const baseDelayMs = 2000 * Math.pow(2, attempt);
+          const delayMs =
+            typeof retryAfterMs === 'number'
+              ? Math.min(15_000, Math.max(1000, retryAfterMs))
+              : baseDelayMs;
+          totalBackoffMs += delayMs;
+          sendSse(res, 'status', {
+            phase: `Rate limit on ${candidateId}; retrying in ${Math.round(delayMs / 1000)}s...`,
+            round,
+          });
+          await sleep(delayMs);
+          continue;
+        }
+        break;
+      }
+    }
+  }
+
+  if (minCooldownRemainingMs !== undefined && (!lastError || isRateLimitOrQuotaError(lastError))) {
+    const secs = Math.ceil(minCooldownRemainingMs / 1000);
+    throw new ProviderUnavailableError(
+      `All eligible free providers are temporarily cooling down or out of quota. Retry in ${secs}s or configure another free provider (e.g. OpenRouter).`,
+      minCooldownRemainingMs,
+    );
+  }
+  throw lastError instanceof Error ? lastError : new Error('All routed models failed.');
+}
+
+function describeTemperatureIntent(temp: number): string {
+  if (temp <= 0.25) {
+    return 'Style bias: strictly deterministic, minimal variance, exact and factual.';
+  }
+  if (temp <= 0.55) {
+    return 'Style bias: balanced precision and clarity.';
+  }
+  if (temp <= 0.9) {
+    return 'Style bias: exploratory and pragmatic, consider clear tradeoffs.';
+  }
+  return 'Style bias: creative and divergent while staying technically accurate.';
+}
+
+function matchRelevantSkills(prompt: string, skills: SkillInput[]): SkillInput[] {
+  const lower = prompt.toLowerCase();
+  return skills.filter((s) => {
+    const triggers = Array.isArray(s.triggers) ? s.triggers : [];
+    if (triggers.some((t) => t.trim() && lower.includes(t.trim().toLowerCase()))) {
+      return true;
+    }
+    const nameTokens = s.name.toLowerCase().split(/\s+/).filter((w) => w.length >= 4);
+    return nameTokens.some((w) => lower.includes(w));
+  });
+}
+
+function routeMcpTools(
+  prompt: string,
+  opts: ToolRuntimeOptions,
+  dynamicRouting: boolean,
+): { routed: ToolRuntimeOptions; activeNames: string[]; skippedNames: string[] } {
+  if (!dynamicRouting) {
+    const activeNames: string[] = [];
+    if (opts.googleSearch) activeNames.push('google_search');
+    if (opts.urlContext) activeNames.push('url_context');
+    if (opts.hackerNews) activeNames.push('hacker_news');
+    if (opts.github) activeNames.push('github');
+    if (opts.pdfExport) activeNames.push('pdf_export');
+    for (const c of opts.customConnectors) activeNames.push(c.name);
+    return { routed: opts, activeNames, skippedNames: [] };
+  }
+
+  const lower = prompt.toLowerCase();
+  const hasUrl = /https?:\/\//i.test(prompt);
+  const needsSearch =
+    hasUrl ||
+    /\b(search|web|latest|news|docs|documentation|version|release|library|package|npm|pypi|api|error|cve|benchmark|compare|lookup|current|2025|2026)\b/.test(lower);
+  const needsHn = /\b(hacker\s*news|\bhn\b|show\s+hn|ask\s+hn|top\s+stories|startup\s+news|tech\s+news)\b/.test(lower);
+  const needsGithub = /\b(github|repo|repository|pull\s+repo|import\s+repo|clone|[a-z0-9_.-]+\/[a-z0-9_.-]+)\b/i.test(prompt);
+  const needsPdf = /\b(pdf|report|brief|whitepaper|compile|export\s+doc|document)\b/.test(lower);
+
+  const routedCustom = opts.customConnectors.filter((c) => {
+    const hay = `${c.name} ${c.description ?? ''} ${c.endpointUrl}`.toLowerCase();
+    const tokens = hay.split(/[^a-z0-9]+/).filter((w) => w.length >= 3);
+    return tokens.some((tok) => lower.includes(tok));
+  });
+
+  const routed: ToolRuntimeOptions = {
+    googleSearch: opts.googleSearch && needsSearch,
+    urlContext: opts.urlContext && (hasUrl || needsSearch),
+    hackerNews: opts.hackerNews && needsHn,
+    github: opts.github && needsGithub,
+    pdfExport: opts.pdfExport && needsPdf,
+    customConnectors: routedCustom,
+  };
+
+  const activeNames: string[] = [];
+  const skippedNames: string[] = [];
+  const track = (enabled: boolean, active: boolean, label: string) => {
+    if (!enabled) return;
+    if (active) activeNames.push(label);
+    else skippedNames.push(label);
+  };
+  track(opts.googleSearch, routed.googleSearch, 'google_search');
+  track(opts.urlContext, routed.urlContext, 'url_context');
+  track(opts.hackerNews, routed.hackerNews, 'hacker_news');
+  track(opts.github, routed.github, 'github');
+  track(opts.pdfExport, routed.pdfExport, 'pdf_export');
+  for (const c of opts.customConnectors) {
+    track(true, routedCustom.includes(c), c.name);
+  }
+  return { routed, activeNames, skippedNames };
+}
+
+function buildBlindDiffSummary(
+  beforeMap: Map<string, ProjectFileEntry>,
+  afterMap: Map<string, ProjectFileEntry>,
+): string {
+  const paths = Array.from(new Set([...beforeMap.keys(), ...afterMap.keys()])).sort();
+  const sections: string[] = [];
+  for (const p of paths) {
+    const prev = beforeMap.get(p);
+    const next = afterMap.get(p);
+    if (prev && next && prev.content === next.content) continue;
+    if (!prev && next) {
+      sections.push(`FILE ADDED: ${p}\n\`\`\`${next.language}\n${next.content.slice(0, 6000)}\n\`\`\``);
+    } else if (prev && !next) {
+      sections.push(`FILE DELETED: ${p}`);
+    } else if (prev && next) {
+      const oldLines = prev.content.split('\n');
+      const newLines = next.content.split('\n');
+      const out: string[] = [];
+      const maxLen = Math.max(oldLines.length, newLines.length);
+      for (let i = 0; i < Math.min(maxLen, 300); i++) {
+        const a = oldLines[i];
+        const b = newLines[i];
+        if (a !== b) {
+          if (a !== undefined) out.push(`- ${i + 1}: ${a}`);
+          if (b !== undefined) out.push(`+ ${i + 1}: ${b}`);
+        }
+      }
+      sections.push(`FILE MODIFIED: ${p}\n\`\`\`diff\n${out.slice(0, 220).join('\n')}\n\`\`\``);
+    }
+  }
+  return sections.length > 0 ? sections.join('\n\n') : 'No file diffs detected.';
+}
+
+function capResearcherOutput(raw: string): { text: string; truncated: boolean } {
+  let cleaned = raw.replace(/```[a-zA-Z0-9_-]*\n[\s\S]{800,}?```/g, '[omitted raw dump block]');
+  let truncated = cleaned.length !== raw.length;
+  if (cleaned.length > MAX_RESEARCHER_CHARS) {
+    cleaned = `${cleaned.slice(0, MAX_RESEARCHER_CHARS).trimEnd()}\n\n[Truncated to stay under 1,500 tokens.]`;
+    truncated = true;
+  }
+  return { text: cleaned, truncated };
+}
+
+function parseReviewerVerdict(text: string): 'approve' | 'reject' | 'unknown' {
+  const firstLines = text.slice(0, 400).toUpperCase();
+  if (/VERDICT\s*:\s*REJECT/.test(firstLines) || /VERDICT\s*:\s*CHANGES_REQUESTED/.test(firstLines)) {
+    return 'reject';
+  }
+  if (/VERDICT\s*:\s*APPROVE/.test(firstLines)) {
+    return 'approve';
+  }
+  return 'unknown';
+}
+
 function buildSystemInstruction(
   skills: SkillInput[],
+  loadedSkillNames: Set<string>,
   customConnectors: CustomHttpConnectorInput[],
   subAgents: SubAgentInput[] = [],
+  persona?: PersonaInput,
+  modelId?: string,
 ): string {
   let instruction = BASE_SYSTEM_INSTRUCTION;
 
-  if (subAgents.length > 0) {
-    instruction += `\n\n## Available Sub-Agents
-You are the Coordinator agent. You can delegate focused subtasks to specialized sub-agents using:
-- delegate_subagent: Run one sub-agent sequentially (e.g., have "coder" update files, then "reviewer" audit them; or have "researcher" gather live facts, then "writer" compile a PDF).
-- run_parallel_subagents: Run up to ${MAX_PARALLEL_SUBAGENTS} independent sub-agents concurrently when tasks do not depend on each other.
+  if (persona) {
+    instruction += `\n\n## Active Persona: ${persona.name}\n${persona.instructions}`;
+    if (typeof persona.temperature === 'number' && modelId && !supportsSamplingParams(modelId)) {
+      instruction += `\n${describeTemperatureIntent(persona.temperature)}`;
+    }
+  }
 
-Active sub-agent roster:\n`;
+  if (subAgents.length > 0) {
+    instruction += `\n\n## The Shadow 5 Roster
+You are Shadow Swarm, the orchestrator of The Shadow 5. Delegate isolated subtasks using:
+- delegate_subagent: Run one member in an isolated context (zero parent transcript leak).
+- run_parallel_subagents: Run up to ${MAX_PARALLEL_SUBAGENTS} independent members concurrently.
+
+Members:\n`;
     for (const sa of subAgents) {
+      if (sa.slug === 'shadow-swarm') continue;
       const perms = sa.toolPermissions.length > 0 ? sa.toolPermissions.join(', ') : 'none';
       const modelNote = sa.modelId ? ` | model: ${sa.modelId}` : '';
       instruction += `- id: "${sa.slug}" | name: "${sa.name}" | tools: [${perms}]${modelNote}: ${sa.description}\n`;
     }
-    instruction += `\nWhen a user explicitly names a sub-agent or asks for a multi-step workflow (research + report, code + review, parallel investigations), delegate to the right sub-agents. For quick single-file lookups or simple direct edits, you may handle them directly or delegate to Coder.`;
+    instruction += `\nNever send Reviewer any Coder explanations or thought process. If Reviewer rejects a diff twice, stop retrying and escalate directly to the user.`;
   }
 
   if (skills.length > 0) {
-    instruction += '\n\n## Active Workspace Skills\nFollow all enabled skill instructions below:\n';
-    for (const skill of skills.slice(0, 12)) {
-      instruction += `\n### Skill: ${skill.name}\n${skill.instructions.slice(0, 3000)}\n`;
+    instruction += '\n\n## Skills Catalog (Progressive Disclosure)\nOnly metadata is preloaded. Call load_skill(name) to read full SKILL.md instructions for skills relevant to the task:\n';
+    for (const skill of skills.slice(0, 20)) {
+      const triggers = skill.triggers?.length ? ` | triggers: ${skill.triggers.join(', ')}` : '';
+      const loadedMark = loadedSkillNames.has(skill.name.toLowerCase()) ? ' [LOADED]' : '';
+      instruction += `- "${skill.name}"${loadedMark}: ${skill.description || 'Domain skill'}${triggers}\n`;
+    }
+    const preloaded = skills.filter((s) => loadedSkillNames.has(s.name.toLowerCase()));
+    if (preloaded.length > 0) {
+      instruction += '\n### Activated SKILL.md Instructions\n';
+      for (const skill of preloaded.slice(0, 8)) {
+        instruction += `\n#### ${skill.name}\n${skill.instructions.slice(0, 3000)}\n`;
+      }
     }
   }
 
   if (customConnectors.length > 0) {
-    instruction += '\n\n## Enabled Custom API Connectors\n';
+    instruction += '\n\n## Routed Custom MCPs\n';
     for (const conn of customConnectors.slice(0, 10)) {
       instruction += `- id: "${conn.id}" | name: "${conn.name}" | base URL: ${conn.endpointUrl}${conn.description ? ` | ${conn.description}` : ''}\n`;
     }
@@ -628,22 +2360,31 @@ function buildSubAgentSystemInstruction(
   skills: SkillInput[],
   customConnectors: CustomHttpConnectorInput[],
 ): string {
-  let instruction = `You are the "${subAgent.name}" sub-agent (id: "${subAgent.slug}") inside IKECodespace, working on a focused subtask delegated by the Coordinator agent.
+  const blindNotice =
+    subAgent.slug === 'reviewer'
+      ? `\nBLIND REVIEW PROTOCOL: You are intentionally isolated from the Coder's reasoning, thought process, and explanations. Evaluate only the actual code, diff, and task specification. Begin your response with "VERDICT: APPROVE" or "VERDICT: REJECT".`
+      : '';
+  const researcherNotice =
+    subAgent.slug === 'researcher'
+      ? `\nOUTPUT CAP PROTOCOL: Return a structured brief with headings "## Summary", "## Key Findings", "## Sources", "## Actionable Notes". Stay strictly under 1,500 tokens. Never return raw file dumps.`
+      : '';
+
+  let instruction = `You are "${subAgent.name}" (id: "${subAgent.slug}"), a member of The Shadow 5 working inside an isolated context delegated by Shadow Swarm.
 
 Role summary: ${subAgent.description}
 
 Role instructions:
-${subAgent.instructions}
+${subAgent.instructions}${blindNotice}${researcherNotice}
 
-Workspace notes:
-- All project file tools operate on the shared live workspace. Changes you write are immediately visible to the user, the live preview (index.html + styles.css + app.js), and subsequent sub-agents.
-- Never fabricate tool results, URLs, stories, or file contents.
-- Return a concise, structured result directly addressing your assigned subtask.`;
+Isolation rules:
+- You only see the explicit task and sanitized context passed to you.
+- Never fabricate MCP outputs, URLs, stories, or file contents.
+- Return a concise, structured result directly answering your assigned subtask.`;
 
   if (skills.length > 0) {
-    instruction += '\n\n## Active Workspace Skills\n';
-    for (const skill of skills.slice(0, 8)) {
-      instruction += `\n### ${skill.name}\n${skill.instructions.slice(0, 1500)}\n`;
+    instruction += '\n\n## Activated Domain Skills\n';
+    for (const skill of skills.slice(0, 6)) {
+      instruction += `\n### ${skill.name}\n${skill.instructions.slice(0, 1800)}\n`;
     }
   }
 
@@ -651,7 +2392,7 @@ Workspace notes:
     subAgent.toolPermissions.includes('custom_http') &&
     customConnectors.length > 0
   ) {
-    instruction += '\n\n## Enabled Custom API Connectors\n';
+    instruction += '\n\n## Routed Custom MCPs\n';
     for (const conn of customConnectors.slice(0, 10)) {
       instruction += `- id: "${conn.id}" | name: "${conn.name}" | base URL: ${conn.endpointUrl}\n`;
     }
@@ -833,30 +2574,66 @@ function buildToolDeclarations(
     });
   }
 
-  // Only Coordinator gets delegation tools (no recursive sub-agent spawning)
-  if (!allowedPerms && subAgents.length > 0) {
-    const slugs = subAgents.map((sa) => sa.slug);
+  // Only Shadow Swarm orchestrator gets skill loader, state tracker, and delegation tools
+  if (!allowedPerms) {
+    tools.push(
+      {
+        type: 'function',
+        name: 'load_skill',
+        description: 'Load full SKILL.md instructions for an enabled skill on demand.',
+        parameters: {
+          type: 'object',
+          properties: {
+            name: { type: 'string', description: 'Exact skill name from the Skills Catalog.' },
+          },
+          required: ['name'],
+        },
+      },
+      {
+        type: 'function',
+        name: 'update_swarm_state',
+        description: 'Publish the current Shadow Swarm orchestration plan, active step, or status to the trace.',
+        parameters: {
+          type: 'object',
+          properties: {
+            phase: { type: 'string', description: 'Current orchestration phase.' },
+            tasks: {
+              type: 'array',
+              items: { type: 'string' },
+              description: 'Short ordered task steps.',
+            },
+            note: { type: 'string', description: 'Optional progress note.' },
+          },
+          required: ['phase'],
+        },
+      },
+    );
+  }
+
+  const delegatable = subAgents.filter((sa) => sa.slug !== 'shadow-swarm');
+  if (!allowedPerms && delegatable.length > 0) {
+    const slugs = delegatable.map((sa) => sa.slug);
     tools.push(
       {
         type: 'function',
         name: 'delegate_subagent',
         description:
-          'Delegate a single focused subtask to a specialized sub-agent. Shares the live workspace files.',
+          'Delegate one focused subtask to a Shadow 5 member in an isolated context. For reviewer, pass only task criteria (server enforces blind review diff).',
         parameters: {
           type: 'object',
           properties: {
             subagent_id: {
               type: 'string',
               enum: slugs,
-              description: 'Slug ID of the sub-agent to invoke.',
+              description: 'Slug ID of The Shadow 5 member to invoke.',
             },
             task: {
               type: 'string',
-              description: 'Clear, self-contained instructions for the sub-agent.',
+              description: 'Clear, self-contained task specification.',
             },
             context: {
               type: 'string',
-              description: 'Optional notes, research output, or constraints to pass along.',
+              description: 'Optional clean context slice. Stripped automatically for blind reviewer.',
             },
           },
           required: ['subagent_id', 'task'],
@@ -865,13 +2642,13 @@ function buildToolDeclarations(
       {
         type: 'function',
         name: 'run_parallel_subagents',
-        description: `Run up to ${MAX_PARALLEL_SUBAGENTS} independent sub-agent tasks in parallel and collect all results.`,
+        description: `Run up to ${MAX_PARALLEL_SUBAGENTS} independent Shadow 5 tasks concurrently in isolated contexts.`,
         parameters: {
           type: 'object',
           properties: {
             tasks: {
               type: 'array',
-              description: `List of 1 to ${MAX_PARALLEL_SUBAGENTS} independent sub-agent tasks to run concurrently.`,
+              description: `List of 1 to ${MAX_PARALLEL_SUBAGENTS} independent subtasks.`,
               items: {
                 type: 'object',
                 properties: {
@@ -1161,12 +2938,15 @@ async function runSubAgent(params: {
   context?: string;
   workspaceModelId: string;
   rawThinking: string;
+  autoRouteEnabled: boolean;
+  freeOnlyRouting: boolean;
   skills: SkillInput[];
   toolOpts: ToolRuntimeOptions;
   fileMap: Map<string, ProjectFileEntry>;
   res: Response;
   isClientClosed: () => boolean;
   parentRound: number;
+  timeoutOverrideMs?: number;
 }): Promise<{
   ok: boolean;
   subAgentId: string;
@@ -1186,12 +2966,15 @@ async function runSubAgent(params: {
     context,
     workspaceModelId,
     rawThinking,
+    autoRouteEnabled,
+    freeOnlyRouting,
     skills,
     toolOpts,
     fileMap,
     res,
     isClientClosed,
     parentRound,
+    timeoutOverrideMs,
   } = params;
 
   const startedAt = Date.now();
@@ -1200,7 +2983,19 @@ async function runSubAgent(params: {
     subAgent.modelId && MODEL_ID_RE.test(subAgent.modelId)
       ? subAgent.modelId
       : workspaceModelId;
-  const resolvedThinking = resolveThinkingLevel(modelId, rawThinking);
+  const effectiveRawThinking =
+    (subAgent.thinkingLevel && ALLOWED_THINKING_LEVELS.has(subAgent.thinkingLevel)
+      ? subAgent.thinkingLevel
+      : undefined) ??
+    ROLE_DEFAULT_THINKING[subAgent.slug] ??
+    rawThinking;
+  const candidates = buildModelCandidates(
+    subAgent.slug,
+    modelId,
+    autoRouteEnabled,
+    freeOnlyRouting,
+  );
+  const resolvedThinking = resolveThinkingLevel(candidates[0] ?? modelId, effectiveRawThinking);
   const allowedPerms = new Set<SubAgentToolPermission>(subAgent.toolPermissions);
   const tools = buildToolDeclarations(toolOpts, allowedPerms);
   const systemInstruction = buildSubAgentSystemInstruction(
@@ -1213,12 +3008,24 @@ async function runSubAgent(params: {
   const modifiedSet = new Set<string>();
   const artifactSet = new Set<string>();
 
+  const isBlindReviewer = subAgent.slug === 'reviewer';
+  const isResearcher = subAgent.slug === 'researcher';
+  const isolatedLabel = isBlindReviewer
+    ? 'Isolated context | Blind review active'
+    : isResearcher
+      ? 'Isolated context | Output capped <1,500 tokens'
+      : 'Isolated context';
+
   sendSse(res, 'step', {
     id: `sa-start-${instanceId}`,
     type: 'subagent_start',
     title: `${subAgent.name} started`,
-    summary: task.slice(0, 180),
-    detail: context ? `Task:\n${task}\n\nContext:\n${context}` : task,
+    summary: `${isolatedLabel} · ${task.slice(0, 140)}`,
+    detail: isBlindReviewer
+      ? `Task spec (blind review, coder process stripped):\n${task}\n\n${context ?? ''}`
+      : context
+        ? `Task:\n${task}\n\nContext:\n${context}`
+        : task,
     timestamp: new Date().toISOString(),
     turn: parentRound,
     subAgentId: instanceId,
@@ -1227,42 +3034,76 @@ async function runSubAgent(params: {
   });
 
   try {
-    let interactionId: string | undefined;
+    let subProviderState: ProviderTurnState = {
+      interactionId: undefined,
+      needsStatelessGeminiRebuild: false,
+      geminiHistory: [],
+    };
     let pendingInput: unknown = context ? `Task:\n${task}\n\nContext:\n${context}` : task;
     let combinedOutput = '';
+    const subOpenAiMessages: OpenAiCompatMessage[] = [
+      { role: 'system', content: systemInstruction },
+      { role: 'user', content: extractTextFromPendingInput(pendingInput) },
+    ];
 
     for (let round = 1; round <= MAX_SUBAGENT_ROUNDS; round++) {
       if (isClientClosed()) break;
 
+      subProviderState = {
+        ...subProviderState,
+        geminiHistory: appendPendingInputToGeminiHistory(subProviderState.geminiHistory, pendingInput),
+      };
+
       const payload: Record<string, unknown> = {
         model: modelId,
         input: pendingInput,
-        system_instruction: systemInstruction,
       };
+      // Only send full system_instruction on fresh interaction or stateless Gemini rebuild
+      if (!subProviderState.interactionId || subProviderState.needsStatelessGeminiRebuild) {
+        payload.system_instruction = systemInstruction;
+      }
       if (tools.length > 0) {
         payload.tools = tools;
       }
       if (resolvedThinking) {
         payload.generation_config = { thinking_level: resolvedThinking };
       }
-      if (interactionId) {
-        payload.previous_interaction_id = interactionId;
+      if (subProviderState.interactionId && !subProviderState.needsStatelessGeminiRebuild) {
+        payload.previous_interaction_id = subProviderState.interactionId;
       }
 
-      const interaction = (await ai.interactions.create(
-        payload as Parameters<typeof ai.interactions.create>[0],
-      )) as unknown as {
-        id?: string;
-        output_text?: string;
-        steps?: Array<Record<string, unknown>>;
-        usage?: {
-          total_input_tokens?: number;
-          total_output_tokens?: number;
-          total_tokens?: number;
-        };
-      };
+      const interaction = await callModelWithBackoffAndFallback({
+        ai,
+        candidates,
+        basePayload: payload,
+        engineMode: 'model',
+        rawThinking: effectiveRawThinking,
+        systemInstruction,
+        pendingInput,
+        priorOutput: combinedOutput,
+        openAiMessages: subOpenAiMessages,
+        geminiHistory: subProviderState.geminiHistory,
+        needsStatelessGeminiRebuild: subProviderState.needsStatelessGeminiRebuild,
+        timeoutOverrideMs,
+        tools,
+        res,
+        round: parentRound,
+        label: `${subAgent.name} (${effectiveRawThinking})`,
+        isClientClosed,
+      });
 
-      if (interaction.id) interactionId = interaction.id;
+      if (interaction.openAiAssistantMsg) {
+        subOpenAiMessages.push(interaction.openAiAssistantMsg);
+      }
+      const subProvider = getModelProvider(interaction.modelUsed);
+      const subOutputPreview = extractModelOutputText(Array.isArray(interaction.steps) ? interaction.steps : []) || interaction.output_text || '';
+      subProviderState = applyProviderTurnTransition({
+        state: subProviderState,
+        provider: subProvider,
+        interactionId: interaction.id,
+        steps: interaction.steps,
+        outputText: subOutputPreview,
+      });
       if (interaction.usage) {
         usage.inputTokens += Number(interaction.usage.total_input_tokens ?? 0);
         usage.outputTokens += Number(interaction.usage.total_output_tokens ?? 0);
@@ -1450,18 +3291,26 @@ async function runSubAgent(params: {
           name: call.name,
           result: serialized,
         });
+        subOpenAiMessages.push({
+          role: 'tool',
+          tool_call_id: call.id,
+          name: call.name,
+          content: serialized.slice(0, 12_000),
+        });
       }
 
       pendingInput = functionResults;
     }
 
     const durationMs = Date.now() - startedAt;
-    const finalSummary = combinedOutput.trim() || 'Completed without text output.';
+    const rawSummary = combinedOutput.trim() || 'Completed without text output.';
+    const finalSummary = isResearcher ? capResearcherOutput(rawSummary).text : rawSummary;
+    const estTokens = Math.ceil(finalSummary.length / 4);
 
     sendSse(res, 'step', {
       id: `sa-done-${instanceId}`,
       type: 'subagent_done',
-      title: `${subAgent.name} completed`,
+      title: `${subAgent.name} completed${isResearcher ? ` (~${estTokens} tok)` : ''}`,
       summary: finalSummary.slice(0, 180),
       detail: finalSummary,
       timestamp: new Date().toISOString(),
@@ -1470,7 +3319,7 @@ async function runSubAgent(params: {
       subAgentName: subAgent.name,
       subAgentModel: modelId,
       durationMs,
-      tokens: usage.totalTokens > 0 ? usage.totalTokens : undefined,
+      tokens: usage.totalTokens > 0 ? usage.totalTokens : estTokens,
     });
 
     return {
@@ -1521,11 +3370,20 @@ function sendSse(res: Response, event: string, data: unknown): void {
   res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 }
 
-function formatApiError(err: unknown): { status: number; message: string } {
+function formatApiError(err: unknown): { status: number; message: string; retryAfterSec?: number } {
   const rawMessage = err instanceof Error ? err.message : String(err);
+  const retryAfterMs = parseRetryDelayFromError(err);
+  const retryAfterSec = typeof retryAfterMs === 'number' && retryAfterMs > 0 ? Math.ceil(retryAfterMs / 1000) : undefined;
   const statusCandidate =
     (err as { status?: number; statusCode?: number } | null)?.status ??
     (err as { status?: number; statusCode?: number } | null)?.statusCode;
+
+  if (err instanceof ModelTimeoutError || isTimeoutError(err)) {
+    return {
+      status: 408,
+      message: rawMessage || 'Model request timed out. Completed writes were preserved cleanly.',
+    };
+  }
 
   if (
     rawMessage.includes('API_KEY_INVALID') ||
@@ -1539,11 +3397,11 @@ function formatApiError(err: unknown): { status: number; message: string } {
     };
   }
 
-  if (rawMessage.includes('RESOURCE_EXHAUSTED') || statusCandidate === 429) {
+  if (rawMessage.includes('RESOURCE_EXHAUSTED') || statusCandidate === 429 || err instanceof ProviderUnavailableError) {
     return {
       status: 429,
-      message:
-        'Rate limit or free-tier quota reached for Gemini Helium. Please wait a moment and retry.',
+      retryAfterSec,
+      message: rawMessage || 'Rate limit or free-tier quota reached. Task state has been saved for recovery.',
     };
   }
 
@@ -1552,7 +3410,7 @@ function formatApiError(err: unknown): { status: number; message: string } {
       typeof statusCandidate === 'number' && statusCandidate >= 400
         ? statusCandidate
         : 500,
-    message: rawMessage || 'Unexpected error calling Gemini Interactions API.',
+    message: rawMessage || 'Unexpected error calling model provider.',
   };
 }
 
@@ -1593,10 +3451,715 @@ function extractModelOutputText(steps: Array<Record<string, unknown>>): string {
 }
 
 const app = express();
-app.use(express.json({ limit: '6mb' }));
+app.use(express.json({ limit: '25mb' }));
+
+function resolveSyncFilePath(rawCode: string): { code: string; filePath: string } | null {
+  const code = rawCode.trim().toUpperCase();
+  if (!SYNC_CODE_RE.test(code)) return null;
+  fs.mkdirSync(SYNC_DIR, { recursive: true });
+  const filePath = path.resolve(SYNC_DIR, `${code}.json`);
+  if (!filePath.startsWith(SYNC_DIR + path.sep)) return null;
+  return { code, filePath };
+}
 
 app.get('/api/health', (_req: Request, res: Response) => {
   res.json({ ok: true, defaultModel: DEFAULT_MODEL_NAME });
+});
+
+app.get('/api/models/availability', (_req: Request, res: Response) => {
+  res.json(getBackendAvailability());
+});
+
+interface DiscoveredModelItem {
+  id: string;
+  name: string;
+  contextLength: number;
+  openWeight: boolean;
+  provider: 'openrouter' | 'openai_compat';
+}
+
+interface DiscoveryCacheEntry {
+  fetchedAt: number;
+  openrouterFree: DiscoveredModelItem[];
+  openaiCompat: DiscoveredModelItem[];
+  warnings: string[];
+}
+
+const MODEL_DISCOVERY_CACHE_MS = 15 * 60 * 1000;
+let discoveryCache: DiscoveryCacheEntry | null = null;
+
+const OPEN_WEIGHT_PREFIXES = [
+  'z-ai/',
+  'nvidia/',
+  'google/gemma',
+  'prime-intellect/',
+  'recursive/',
+  'liquid/',
+  'meta-llama/',
+  'qwen/',
+  'deepseek/',
+  'mistralai/',
+  'openai/gpt-oss',
+];
+
+app.get('/api/models/discover', async (req: Request, res: Response) => {
+  const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+  const now = Date.now();
+  const availability = getBackendAvailability();
+
+  if (!forceRefresh && discoveryCache && now - discoveryCache.fetchedAt < MODEL_DISCOVERY_CACHE_MS) {
+    res.json({
+      availability,
+      openrouterFree: discoveryCache.openrouterFree,
+      openaiCompat: discoveryCache.openaiCompat,
+      fetchedAt: new Date(discoveryCache.fetchedAt).toISOString(),
+      cached: true,
+      warnings: discoveryCache.warnings,
+    });
+    return;
+  }
+
+  const warnings: string[] = [];
+  let openrouterFree: DiscoveredModelItem[] = [];
+  let openaiCompat: DiscoveredModelItem[] = [];
+
+  // 1. Public OpenRouter catalog (no API key required)
+  try {
+    const orResp = await fetch('https://openrouter.ai/api/v1/models', {
+      signal: AbortSignal.timeout(8000),
+      headers: { Accept: 'application/json' },
+    });
+    if (!orResp.ok) {
+      warnings.push(`OpenRouter catalog returned HTTP ${orResp.status}.`);
+    } else {
+      const orData = (await orResp.json()) as {
+        data?: Array<{
+          id?: string;
+          name?: string;
+          context_length?: number;
+          pricing?: { prompt?: string; completion?: string };
+        }>;
+      };
+      const items = Array.isArray(orData.data) ? orData.data : [];
+      openrouterFree = items
+        .filter((m) => {
+          const id = typeof m.id === 'string' ? m.id : '';
+          if (!id) return false;
+          if (id.startsWith('google/lyria-') || id.startsWith('~')) return false;
+          const isZeroCost = m.pricing?.prompt === '0' && m.pricing?.completion === '0';
+          return id.endsWith(':free') || isZeroCost;
+        })
+        .map((m) => {
+          const id = String(m.id);
+          const lowerId = id.toLowerCase();
+          return {
+            id,
+            name: typeof m.name === 'string' && m.name.trim() ? m.name.trim() : id,
+            contextLength: Number(m.context_length ?? 0),
+            openWeight: OPEN_WEIGHT_PREFIXES.some((prefix) => lowerId.startsWith(prefix)),
+            provider: 'openrouter' as const,
+          };
+        })
+        .sort((a, b) => b.contextLength - a.contextLength);
+    }
+  } catch (err) {
+    warnings.push(`OpenRouter discovery failed: ${err instanceof Error ? err.message : 'network error'}.`);
+  }
+
+  // 2. Optional OpenAI-compatible local/remote server (Ollama, LM Studio, vLLM, Groq, Cerebras)
+  const rawCompatUrl = process.env.OPENAI_COMPAT_BASE_URL?.trim() ?? '';
+  if (rawCompatUrl) {
+    try {
+      const parsed = new URL(rawCompatUrl);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        warnings.push('OPENAI_COMPAT_BASE_URL must start with http:// or https://.');
+      } else {
+        const compatUrl = rawCompatUrl.replace(/\/+$/, '');
+        const compatKey = process.env.OPENAI_COMPAT_API_KEY?.trim() ?? '';
+        const headers: Record<string, string> = { Accept: 'application/json' };
+        if (compatKey) headers.Authorization = `Bearer ${compatKey}`;
+        const compatResp = await fetch(`${compatUrl}/models`, {
+          headers,
+          signal: AbortSignal.timeout(4000),
+        });
+        if (!compatResp.ok) {
+          warnings.push(`OpenAI-compatible /models returned HTTP ${compatResp.status}.`);
+        } else {
+          const compatData = (await compatResp.json()) as {
+            data?: Array<{ id?: string; context_length?: number }>;
+            models?: Array<{ id?: string; name?: string }>;
+          };
+          const list = Array.isArray(compatData.data)
+            ? compatData.data
+            : Array.isArray(compatData.models)
+              ? compatData.models
+              : [];
+          openaiCompat = list
+            .map((m) => {
+              const id = typeof m.id === 'string' ? m.id : (m as { name?: string }).name ?? '';
+              return {
+                id,
+                name: id,
+                contextLength: Number((m as { context_length?: number }).context_length ?? 0),
+                openWeight: true,
+                provider: 'openai_compat' as const,
+              };
+            })
+            .filter((m) => Boolean(m.id));
+        }
+      }
+    } catch (err) {
+      warnings.push(
+        `OpenAI-compatible discovery failed: ${err instanceof Error ? err.message : 'unreachable'}.`,
+      );
+    }
+  }
+
+  discoveryCache = {
+    fetchedAt: now,
+    openrouterFree,
+    openaiCompat,
+    warnings,
+  };
+
+  res.json({
+    availability,
+    openrouterFree,
+    openaiCompat,
+    fetchedAt: new Date(now).toISOString(),
+    cached: false,
+    warnings,
+  });
+});
+
+app.get('/api/models/routing-status', (_req: Request, res: Response) => {
+  const now = Date.now();
+  const availability = getBackendAvailability();
+  const models = MODEL_CAPABILITIES.map((spec) => {
+    const health = modelHealthMap.get(spec.id);
+    const verified = verificationStore.get(spec.id);
+    const stale = verified ? isVerificationExpired(verified, now) : true;
+    const retired = Boolean(health && health.retiredUntil > now);
+    const blockedUntil = health
+      ? Math.max(health.cooldownUntil || 0, health.quotaExhaustedUntil || 0)
+      : 0;
+    const cooldownRemainingSec =
+      blockedUntil > now ? Math.ceil((blockedUntil - now) / 1000) : 0;
+    const quotaExhausted = Boolean(health && (health.quotaExhaustedUntil ?? 0) > now);
+    const exp = (s: CapabilityCheckStatus) => (s === 'not_tested' ? ('not_tested' as const) : ('expired' as const));
+    const norm = verified ? normalizeVerificationChecks(verified.checks) : undefined;
+    const checks = norm
+      ? stale
+        ? {
+            inference: exp(norm.inference),
+            structuredToolCall: exp(norm.structuredToolCall),
+            toolExecution: exp(norm.toolExecution),
+            multiRoundToolCall: exp(norm.multiRoundToolCall),
+            invalidArgRecovery: exp(norm.invalidArgRecovery),
+            contextRetention: exp(norm.contextRetention),
+            streaming: exp(norm.streaming),
+            errorRecovery: exp(norm.errorRecovery),
+          }
+        : norm
+      : undefined;
+    return {
+      ...spec,
+      capabilitySource: verified && !stale ? 'tested' : spec.capabilitySource,
+      available: isModelAvailable(spec.id),
+      retired,
+      quotaExhausted,
+      cooldownRemainingSec,
+      health: health
+        ? {
+            lastOkAt: health.lastOkAt ? new Date(health.lastOkAt).toISOString() : undefined,
+            lastToolCallOkAt: health.lastToolCallOkAt
+              ? new Date(health.lastToolCallOkAt).toISOString()
+              : undefined,
+            lastErrorAt: health.lastErrorAt ? new Date(health.lastErrorAt).toISOString() : undefined,
+            avgLatencyMs: health.avgLatencyMs,
+            lastLatencyMs: health.lastLatencyMs,
+            successCount: health.successCount,
+            failureCount: health.failureCount,
+            consecutiveFailures: health.consecutiveFailures,
+            quotaReason: quotaExhausted ? health.quotaReason : undefined,
+          }
+        : undefined,
+      verification: verified
+        ? {
+            ...verified,
+            checks,
+            stale,
+          }
+        : undefined,
+    };
+  });
+  res.json({
+    availability,
+    models,
+    updatedAt: new Date(now).toISOString(),
+  });
+});
+
+app.post('/api/models/verify', async (req: Request, res: Response) => {
+  const mode: 'quick' | 'full' = req.body?.mode === 'quick' ? 'quick' : 'full';
+  const requestedIds: string[] = Array.isArray(req.body?.modelIds)
+    ? req.body.modelIds.filter((id: unknown): id is string => typeof id === 'string' && id.trim().length > 0).slice(0, 6)
+    : [];
+  const targets =
+    requestedIds.length > 0
+      ? requestedIds.filter((id) => !classifyModelIdentity(id).isOpenAiOrPrismTarget)
+      : MODEL_CAPABILITIES.filter((m) => isModelAvailable(m.id)).map((m) => m.id).slice(0, 4);
+
+  const results: Array<ModelVerificationEntry & { stale: boolean }> = [];
+  const echoTool = [
+    {
+      type: 'function',
+      name: 'echo_check',
+      description: 'Validate token and return verification data. Token must start with "ok_".',
+      parameters: {
+        type: 'object',
+        properties: { token: { type: 'string' } },
+        required: ['token'],
+      },
+    },
+  ];
+
+  const executeEchoCheckTool = (args: Record<string, unknown> | undefined) => {
+    const token = String(args?.token ?? '');
+    if (!token.startsWith('ok_')) {
+      return { ok: false, error: 'token must start with ok_', code: 'ERR_INVALID_TOKEN' };
+    }
+    return { ok: true, token, secret: 'ALPHA-77', verified: true };
+  };
+
+  for (const modelId of targets) {
+    const provider = getModelProvider(modelId);
+    const overallStart = Date.now();
+    const verifiedAt = new Date().toISOString();
+    const checks: ModelVerificationEntry['checks'] = normalizeVerificationChecks(undefined);
+    const latencyBreakdown: ModelVerificationEntry['latencyBreakdown'] = {};
+    let error: string | undefined;
+    let note: string | undefined;
+
+    if (!isModelAvailable(modelId)) {
+      const entry: ModelVerificationEntry = {
+        modelId,
+        provider,
+        inferenceOk: false,
+        toolCallOk: false,
+        verifiedAt,
+        expiresAt: new Date(Date.now() + VERIFICATION_FAIL_TTL_MS).toISOString(),
+        checks,
+        latencyBreakdown,
+        error: 'Provider credentials or base URL not configured.',
+      };
+      verificationStore.set(modelId, entry);
+      saveModelState();
+      results.push({ ...entry, stale: false });
+      continue;
+    }
+
+    const activeCooldown = getActiveModelCooldownMs(modelId);
+    if (activeCooldown > 60_000) {
+      const health = modelHealthMap.get(modelId);
+      const entry: ModelVerificationEntry = {
+        modelId,
+        provider,
+        inferenceOk: false,
+        toolCallOk: false,
+        verifiedAt,
+        expiresAt: new Date(Date.now() + Math.min(activeCooldown, VERIFICATION_FAIL_TTL_MS)).toISOString(),
+        checks,
+        latencyBreakdown,
+        error: health?.quotaReason || `Model cooling down for ${Math.ceil(activeCooldown / 1000)}s.`,
+      };
+      verificationStore.set(modelId, entry);
+      saveModelState();
+      results.push({ ...entry, stale: false });
+      continue;
+    }
+
+    try {
+      if (provider === 'google') {
+        const ai = getGenAIClient();
+        // 1. Basic inference
+        const tInf = Date.now();
+        const inf = (await ai.interactions.create({
+          model: modelId,
+          input: 'Reply with exactly: OK',
+          generation_config: { thinking_level: 'low' },
+        } as Parameters<typeof ai.interactions.create>[0])) as unknown as NormalizedInteractionResult;
+        latencyBreakdown.inferenceMs = Date.now() - tInf;
+        checks.inference =
+          inf.output_text || (Array.isArray(inf.steps) && inf.steps.length > 0) ? 'passed' : 'failed';
+
+        // 2. Streaming check
+        if (checks.inference === 'passed') {
+          try {
+            const tStream = Date.now();
+            const stream = (await ai.interactions.create({
+              model: modelId,
+              input: 'Reply with: STREAM_OK',
+              generation_config: { thinking_level: 'low' },
+              stream: true,
+            } as Parameters<typeof ai.interactions.create>[0])) as unknown as AsyncIterable<{
+              event_type?: string;
+              delta?: { text?: string };
+              interaction?: NormalizedInteractionResult;
+            }>;
+            let chunkCount = 0;
+            let streamedText = '';
+            for await (const ev of stream) {
+              chunkCount++;
+              if (ev?.delta?.text) streamedText += ev.delta.text;
+              if (ev?.interaction?.output_text && !streamedText) {
+                streamedText = ev.interaction.output_text;
+              }
+            }
+            latencyBreakdown.streamingMs = Date.now() - tStream;
+            checks.streaming = chunkCount > 0 && streamedText.trim().length > 0 ? 'passed' : 'failed';
+          } catch {
+            checks.streaming = 'failed';
+          }
+        }
+
+        // 3. Structured tool calling + real tool execution + multi-round + context retention
+        if (checks.inference === 'passed') {
+          try {
+            const tTool = Date.now();
+            const toolTest = (await ai.interactions.create({
+              model: modelId,
+              input:
+                'Remember tag KILO-92. Call echo_check with token "ok_verify". After receiving the tool output, reply with BOTH the exact secret field returned by the tool and the remembered tag KILO-92.',
+              tools: echoTool,
+              generation_config: { thinking_level: 'low' },
+            } as Parameters<typeof ai.interactions.create>[0])) as unknown as NormalizedInteractionResult;
+            latencyBreakdown.toolCallMs = Date.now() - tTool;
+            const steps = Array.isArray(toolTest.steps) ? toolTest.steps : [];
+            const fc = steps.find((s) => s.type === 'function_call' && s.name === 'echo_check') as
+              | { id?: string; name?: string; arguments?: Record<string, unknown> }
+              | undefined;
+            checks.structuredToolCall = fc ? 'passed' : 'failed';
+
+            if (fc) {
+              const execRes = executeEchoCheckTool(fc.arguments);
+              checks.toolExecution = execRes.ok ? 'passed' : 'failed';
+
+              if (mode === 'full' && fc.id && toolTest.id) {
+                // 4. Multi-round tool result reinjection + continuation + task completion + context retention
+                // Omit redundant system_instruction on continuation for optimal latency
+                const tMr = Date.now();
+                const round2 = (await ai.interactions.create({
+                  model: modelId,
+                  previous_interaction_id: toolTest.id,
+                  input: [
+                    {
+                      type: 'function_result',
+                      call_id: fc.id,
+                      name: 'echo_check',
+                      result: JSON.stringify(execRes),
+                    },
+                  ],
+                  generation_config: { thinking_level: 'low' },
+                } as Parameters<typeof ai.interactions.create>[0])) as unknown as NormalizedInteractionResult;
+                latencyBreakdown.multiRoundMs = Date.now() - tMr;
+                const r2Text = (
+                  extractModelOutputText(Array.isArray(round2.steps) ? round2.steps : []) ||
+                  round2.output_text ||
+                  ''
+                ).toUpperCase();
+                checks.multiRoundToolCall =
+                  execRes.ok && r2Text.includes('ALPHA-77') ? 'passed' : 'failed';
+                checks.contextRetention = r2Text.includes('KILO-92') ? 'passed' : 'failed';
+
+                // 5. Invalid argument recovery + tool error recovery
+                const tInv = Date.now();
+                const inv1 = (await ai.interactions.create({
+                  model: modelId,
+                  input: 'Call echo_check with token "bad". If the tool rejects it, either fix the token to start with "ok_" and retry echo_check, or explain the exact rejection error.',
+                  tools: echoTool,
+                  generation_config: { thinking_level: 'low' },
+                } as Parameters<typeof ai.interactions.create>[0])) as unknown as NormalizedInteractionResult;
+                const invFc = (Array.isArray(inv1.steps) ? inv1.steps : []).find(
+                  (s) => s.type === 'function_call' && s.name === 'echo_check',
+                ) as { id?: string; arguments?: Record<string, unknown> } | undefined;
+                if (invFc?.id && inv1.id) {
+                  const invFailResult = executeEchoCheckTool({ token: String(invFc.arguments?.token ?? 'bad') });
+                  const inv2 = (await ai.interactions.create({
+                    model: modelId,
+                    previous_interaction_id: inv1.id,
+                    input: [
+                      {
+                        type: 'function_result',
+                        call_id: invFc.id,
+                        name: 'echo_check',
+                        result: JSON.stringify(
+                          invFailResult.ok
+                            ? { ok: false, error: 'token must start with ok_', code: 'ERR_INVALID_TOKEN' }
+                            : invFailResult,
+                        ),
+                      },
+                    ],
+                    tools: echoTool,
+                    generation_config: { thinking_level: 'low' },
+                  } as Parameters<typeof ai.interactions.create>[0])) as unknown as NormalizedInteractionResult;
+                  const inv2Steps = Array.isArray(inv2.steps) ? inv2.steps : [];
+                  const retried = inv2Steps.find((s) => s.type === 'function_call' && s.name === 'echo_check') as
+                    | { arguments?: { token?: string } }
+                    | undefined;
+                  const inv2Text = (extractModelOutputText(inv2Steps) || inv2.output_text || '').toLowerCase();
+                  checks.invalidArgRecovery =
+                    (retried && String(retried.arguments?.token ?? '').startsWith('ok_')) ||
+                    inv2Text.includes('ok_')
+                      ? 'passed'
+                      : 'failed';
+                  checks.errorRecovery =
+                    retried ||
+                    inv2Text.includes('error') ||
+                    inv2Text.includes('ok_') ||
+                    inv2Text.includes('invalid') ||
+                    inv2Text.includes('reject')
+                      ? 'passed'
+                      : 'failed';
+                }
+                latencyBreakdown.invalidArgMs = Date.now() - tInv;
+              }
+            }
+          } catch (te) {
+            if (isRateLimitOrQuotaError(te)) {
+              if (checks.structuredToolCall === 'failed') checks.structuredToolCall = 'not_tested';
+            } else if (checks.structuredToolCall === 'not_tested') {
+              checks.structuredToolCall = 'failed';
+            }
+            note = `Tool check ${isRateLimitOrQuotaError(te) ? 'quota-blocked' : 'failed'}: ${te instanceof Error ? te.message.slice(0, 120) : 'error'}`;
+          }
+        }
+      } else {
+        // OpenAI-compatible verification (OpenRouter / local OpenAI-compatible server)
+        const tInf = Date.now();
+        const inf = await callOpenAiCompatChat({
+          provider,
+          modelId,
+          systemInstruction: 'Respond concisely.',
+          userText: 'Reply with exactly: OK',
+          maxTokens: 32,
+          temperature: 0,
+        });
+        latencyBreakdown.inferenceMs = Date.now() - tInf;
+        checks.inference = inf.output_text?.trim() ? 'passed' : 'failed';
+
+        if (checks.inference === 'passed') {
+          try {
+            const tTool = Date.now();
+            const oaiMsgs: OpenAiCompatMessage[] = [
+              { role: 'system', content: 'Use the provided tool and report exact returned fields.' },
+              {
+                role: 'user',
+                content:
+                  'Remember tag KILO-92. Call echo_check with token "ok_verify". After the tool finishes, state BOTH the secret from the tool output and KILO-92.',
+              },
+            ];
+            const toolTest = await callOpenAiCompatChat({
+              provider,
+              modelId,
+              systemInstruction: 'Use the provided tool.',
+              userText: '',
+              messages: oaiMsgs,
+              tools: echoTool,
+              maxTokens: 128,
+              temperature: 0,
+            });
+            latencyBreakdown.toolCallMs = Date.now() - tTool;
+            const steps = Array.isArray(toolTest.steps) ? toolTest.steps : [];
+            const fc = steps.find((s) => s.type === 'function_call' && s.name === 'echo_check') as
+              | { id?: string; arguments?: Record<string, unknown> }
+              | undefined;
+            checks.structuredToolCall = fc ? 'passed' : 'failed';
+            if (fc) {
+              const execRes = executeEchoCheckTool(fc.arguments);
+              checks.toolExecution = execRes.ok ? 'passed' : 'failed';
+              if (mode === 'full' && fc.id && toolTest.openAiAssistantMsg) {
+                const tMr = Date.now();
+                oaiMsgs.push(toolTest.openAiAssistantMsg);
+                oaiMsgs.push({
+                  role: 'tool',
+                  tool_call_id: fc.id,
+                  name: 'echo_check',
+                  content: JSON.stringify(execRes),
+                });
+                const round2 = await callOpenAiCompatChat({
+                  provider,
+                  modelId,
+                  systemInstruction: 'Answer concisely from tool output and prior context.',
+                  userText: '',
+                  messages: oaiMsgs,
+                  maxTokens: 128,
+                  temperature: 0,
+                });
+                latencyBreakdown.multiRoundMs = Date.now() - tMr;
+                const r2Text = (round2.output_text || '').toUpperCase();
+                checks.multiRoundToolCall =
+                  execRes.ok && r2Text.includes('ALPHA-77') ? 'passed' : 'failed';
+                checks.contextRetention = r2Text.includes('KILO-92') ? 'passed' : 'failed';
+              }
+            }
+          } catch (te) {
+            checks.structuredToolCall = isRateLimitOrQuotaError(te) ? 'not_tested' : 'failed';
+            note = `Tool check ${isRateLimitOrQuotaError(te) ? 'quota-blocked' : 'failed'}: ${te instanceof Error ? te.message.slice(0, 120) : 'error'}`;
+          }
+        }
+      }
+      if (checks.inference === 'passed') {
+        recordModelSuccess(modelId, latencyBreakdown.inferenceMs, checks.structuredToolCall === 'passed');
+      }
+    } catch (err) {
+      checks.inference = isRateLimitOrQuotaError(err) ? 'not_tested' : 'failed';
+      error = err instanceof Error ? err.message.slice(0, 180) : String(err);
+      const status = (err as { status?: number })?.status;
+      const retryAfterMs = parseRetryDelayFromError(err);
+      recordModelFailure(modelId, status, error, retryAfterMs);
+    }
+
+    const inferenceOk = checks.inference === 'passed';
+    const toolCallOk = checks.structuredToolCall === 'passed';
+    const ttl = inferenceOk ? VERIFICATION_PASS_TTL_MS : VERIFICATION_FAIL_TTL_MS;
+    const entry: ModelVerificationEntry = {
+      modelId,
+      provider,
+      inferenceOk,
+      toolCallOk,
+      latencyMs: Date.now() - overallStart,
+      verifiedAt,
+      expiresAt: new Date(Date.now() + ttl).toISOString(),
+      checks,
+      latencyBreakdown,
+      error,
+      note,
+    };
+    verificationStore.set(modelId, entry);
+    saveModelState();
+    results.push({ ...entry, stale: false });
+  }
+
+  res.json({
+    mode,
+    results,
+    verifiedAt: new Date().toISOString(),
+  });
+});
+
+app.get('/api/tasks', (_req: Request, res: Response) => {
+  const tasks = Array.from(taskStore.values())
+    .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+    .map(serializeTaskSummary);
+  res.json({ tasks });
+});
+
+app.get('/api/tasks/:id', (req: Request, res: Response) => {
+  const task = taskStore.get(String(req.params.id ?? '').trim());
+  if (!task) {
+    res.status(404).json({ error: 'Task not found.' });
+    return;
+  }
+  res.json({
+    ...serializeTaskSummary(task),
+    completedToolCalls: task.completedToolCalls.map((c) => ({
+      key: c.key,
+      callId: c.callId,
+      round: c.round,
+      name: c.name,
+      modifiedFiles: c.modifiedFiles,
+      createdArtifacts: c.createdArtifacts,
+      completedAt: c.completedAt,
+    })),
+    pendingToolCalls: task.pendingToolCalls,
+    combinedOutput: task.combinedOutput,
+  });
+});
+
+app.delete('/api/tasks/:id', (req: Request, res: Response) => {
+  const id = String(req.params.id ?? '').trim();
+  const existed = taskStore.delete(id);
+  if (existed) saveTasks();
+  res.json({ ok: existed });
+});
+
+app.post('/api/sync/create', (req: Request, res: Response) => {
+  try {
+    const snapshot = req.body?.snapshot;
+    if (!snapshot || typeof snapshot !== 'object') {
+      res.status(400).json({ error: 'Snapshot payload required.' });
+      return;
+    }
+    const serialized = JSON.stringify(snapshot);
+    if (serialized.length > MAX_SYNC_BYTES) {
+      res.status(413).json({ error: 'Snapshot exceeds 15 MB limit.' });
+      return;
+    }
+    const code = crypto.randomBytes(4).toString('hex').toUpperCase();
+    const resolved = resolveSyncFilePath(code);
+    if (!resolved) {
+      res.status(500).json({ error: 'Could not create sync code.' });
+      return;
+    }
+    const updatedAt = new Date().toISOString();
+    fs.writeFileSync(
+      resolved.filePath,
+      JSON.stringify({ code: resolved.code, updatedAt, snapshot }),
+      'utf8',
+    );
+    res.json({ ok: true, code: resolved.code, updatedAt });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Sync create failed.' });
+  }
+});
+
+app.get('/api/sync/:code', (req: Request, res: Response) => {
+  try {
+    const resolved = resolveSyncFilePath(String(req.params.code ?? ''));
+    if (!resolved) {
+      res.status(400).json({ error: 'Invalid sync code format.' });
+      return;
+    }
+    if (!fs.existsSync(resolved.filePath)) {
+      res.status(404).json({ error: 'Sync snapshot not found.' });
+      return;
+    }
+    const raw = fs.readFileSync(resolved.filePath, 'utf8');
+    const parsed = JSON.parse(raw) as { code: string; updatedAt: string; snapshot: unknown };
+    res.json({ ok: true, code: parsed.code, updatedAt: parsed.updatedAt, snapshot: parsed.snapshot });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Sync pull failed.' });
+  }
+});
+
+app.put('/api/sync/:code', (req: Request, res: Response) => {
+  try {
+    const resolved = resolveSyncFilePath(String(req.params.code ?? ''));
+    if (!resolved) {
+      res.status(400).json({ error: 'Invalid sync code format.' });
+      return;
+    }
+    const snapshot = req.body?.snapshot;
+    if (!snapshot || typeof snapshot !== 'object') {
+      res.status(400).json({ error: 'Snapshot payload required.' });
+      return;
+    }
+    const serialized = JSON.stringify(snapshot);
+    if (serialized.length > MAX_SYNC_BYTES) {
+      res.status(413).json({ error: 'Snapshot exceeds 15 MB limit.' });
+      return;
+    }
+    const updatedAt = new Date().toISOString();
+    fs.writeFileSync(
+      resolved.filePath,
+      JSON.stringify({ code: resolved.code, updatedAt, snapshot }),
+      'utf8',
+    );
+    res.json({ ok: true, code: resolved.code, updatedAt });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Sync push failed.' });
+  }
 });
 
 app.get('/api/hacker-news', async (req: Request, res: Response) => {
@@ -1707,10 +4270,25 @@ app.post('/api/pdf/generate', async (req: Request, res: Response) => {
 });
 
 app.post('/api/agent/stream', async (req: Request, res: Response) => {
-  const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
-  const previousInteractionId =
-    typeof req.body?.previousInteractionId === 'string' &&
-    req.body.previousInteractionId.trim()
+  const resumeTaskId =
+    typeof req.body?.resumeTaskId === 'string' && req.body.resumeTaskId.trim()
+      ? req.body.resumeTaskId.trim()
+      : undefined;
+  const resumedTask = resumeTaskId ? taskStore.get(resumeTaskId) : undefined;
+  if (resumeTaskId && !resumedTask) {
+    res.status(404).json({ error: `Task "${resumeTaskId}" not found.` });
+    return;
+  }
+
+  const prompt = resumedTask
+    ? resumedTask.prompt
+    : typeof req.body?.prompt === 'string'
+      ? req.body.prompt.trim()
+      : '';
+  const previousInteractionId = resumedTask
+    ? resumedTask.interactionId
+    : typeof req.body?.previousInteractionId === 'string' &&
+        req.body.previousInteractionId.trim()
       ? req.body.previousInteractionId.trim()
       : undefined;
 
@@ -1720,7 +4298,11 @@ app.post('/api/agent/stream', async (req: Request, res: Response) => {
   }
 
   const fileMap = new Map<string, { path: string; content: string; language: string }>();
-  if (Array.isArray(req.body?.projectFiles)) {
+  if (resumedTask) {
+    for (const f of resumedTask.fileSnapshotMap) {
+      fileMap.set(f.path, { ...f });
+    }
+  } else if (Array.isArray(req.body?.projectFiles)) {
     for (const raw of req.body.projectFiles.slice(0, MAX_PROJECT_FILES)) {
       if (!raw || typeof raw !== 'object') continue;
       const obj = raw as Partial<ProjectFileInput>;
@@ -1735,22 +4317,56 @@ app.post('/api/agent/stream', async (req: Request, res: Response) => {
     }
   }
 
-  const enabledSkills: SkillInput[] = Array.isArray(req.body?.skills)
-    ? req.body.skills
-        .slice(0, 12)
-        .filter(
-          (s: unknown): s is SkillInput =>
-            Boolean(s) &&
-            typeof s === 'object' &&
-            typeof (s as SkillInput).name === 'string' &&
-            typeof (s as SkillInput).instructions === 'string',
-        )
-        .map((s: SkillInput) => ({
-          name: s.name.slice(0, 80),
-          description: typeof s.description === 'string' ? s.description.slice(0, 200) : '',
-          instructions: s.instructions.slice(0, 3000),
-        }))
+  const enabledSkills: SkillInput[] = resumedTask
+    ? resumedTask.skills
+    : Array.isArray(req.body?.skills)
+      ? req.body.skills
+          .slice(0, 20)
+          .filter(
+            (s: unknown): s is SkillInput =>
+              Boolean(s) &&
+              typeof s === 'object' &&
+              typeof (s as SkillInput).name === 'string' &&
+              typeof (s as SkillInput).instructions === 'string',
+          )
+          .map((s: SkillInput) => ({
+            name: s.name.slice(0, 80),
+            description: typeof s.description === 'string' ? s.description.slice(0, 200) : '',
+            triggers: Array.isArray(s.triggers)
+              ? s.triggers.filter((t): t is string => typeof t === 'string').slice(0, 12)
+              : [],
+            instructions: s.instructions.slice(0, 3000),
+          }))
+      : [];
+
+  const rawPersona = req.body?.persona as Partial<PersonaInput> | undefined;
+  const persona: PersonaInput | undefined = resumedTask
+    ? resumedTask.persona
+    : rawPersona && typeof rawPersona === 'object' && typeof rawPersona.name === 'string' && typeof rawPersona.instructions === 'string'
+      ? {
+          name: rawPersona.name.slice(0, 80),
+          instructions: rawPersona.instructions.slice(0, 2000),
+          temperature: typeof rawPersona.temperature === 'number' ? Math.max(0, Math.min(2, rawPersona.temperature)) : undefined,
+          maxOutputTokens:
+            typeof rawPersona.maxOutputTokens === 'number' && rawPersona.maxOutputTokens >= 256
+              ? Math.min(65_536, Math.round(rawPersona.maxOutputTokens))
+              : undefined,
+          thinkingLevel: typeof rawPersona.thinkingLevel === 'string' ? rawPersona.thinkingLevel : undefined,
+        }
+      : undefined;
+
+  const dynamicMcpRouting = resumedTask
+    ? resumedTask.dynamicMcpRouting
+    : req.body?.dynamicMcpRouting !== false;
+
+  const rawAttachments: AttachmentInput[] = Array.isArray(req.body?.attachments)
+    ? req.body.attachments
+        .slice(0, 8)
+        .filter((a: unknown): a is AttachmentInput => Boolean(a) && typeof a === 'object' && typeof (a as AttachmentInput).name === 'string')
     : [];
+
+  const bundledContext =
+    typeof req.body?.bundledContext === 'string' ? req.body.bundledContext.slice(0, 500_000) : '';
 
   const connBody = (req.body?.connectors && typeof req.body.connectors === 'object'
     ? req.body.connectors
@@ -1776,43 +4392,53 @@ app.post('/api/agent/stream', async (req: Request, res: Response) => {
         }))
     : [];
 
-  const toolOpts: ToolRuntimeOptions = {
-    googleSearch: connBody.googleSearch !== false,
-    urlContext: connBody.urlContext !== false,
-    hackerNews: connBody.hackerNews !== false,
-    github: connBody.github !== false,
-    pdfExport: connBody.pdfExport !== false,
-    customConnectors,
-  };
+  const toolOpts: ToolRuntimeOptions = resumedTask
+    ? resumedTask.toolOpts
+    : {
+        googleSearch: connBody.googleSearch !== false,
+        urlContext: connBody.urlContext !== false,
+        hackerNews: connBody.hackerNews !== false,
+        github: connBody.github !== false,
+        pdfExport: connBody.pdfExport !== false,
+        customConnectors,
+      };
 
-  const enabledSubAgents: SubAgentInput[] = [];
-  const seenSlugs = new Set<string>();
-  if (Array.isArray(req.body?.subAgents)) {
-    for (const raw of req.body.subAgents.slice(0, MAX_SUBAGENTS)) {
-      if (!raw || typeof raw !== 'object') continue;
-      const obj = raw as Record<string, unknown>;
-      const slug = typeof obj.slug === 'string' ? obj.slug.trim().toLowerCase() : '';
-      const name = typeof obj.name === 'string' ? obj.name.trim() : '';
-      const instructions = typeof obj.instructions === 'string' ? obj.instructions.trim() : '';
-      if (!slug || !SUBAGENT_SLUG_RE.test(slug) || seenSlugs.has(slug) || !name || !instructions) {
-        continue;
+  const enabledSubAgents: SubAgentInput[] = resumedTask ? [...resumedTask.subAgents] : [];
+  if (!resumedTask) {
+    const seenSlugs = new Set<string>();
+    if (Array.isArray(req.body?.subAgents)) {
+      for (const raw of req.body.subAgents.slice(0, MAX_SUBAGENTS)) {
+        if (!raw || typeof raw !== 'object') continue;
+        const obj = raw as Record<string, unknown>;
+        const slug = typeof obj.slug === 'string' ? obj.slug.trim().toLowerCase() : '';
+        const name = typeof obj.name === 'string' ? obj.name.trim() : '';
+        const instructions = typeof obj.instructions === 'string' ? obj.instructions.trim() : '';
+        if (!slug || !SUBAGENT_SLUG_RE.test(slug) || seenSlugs.has(slug) || !name || !instructions) {
+          continue;
+        }
+        seenSlugs.add(slug);
+        const rawPerms = Array.isArray(obj.toolPermissions) ? obj.toolPermissions : [];
+        const toolPermissions = rawPerms.filter(
+          (p): p is SubAgentToolPermission => typeof p === 'string' && ALLOWED_SUBAGENT_PERMS.has(p),
+        );
+        const rawModelId = typeof obj.modelId === 'string' ? obj.modelId.trim() : '';
+        const rawAgentThinking =
+          typeof obj.thinkingLevel === 'string' ? obj.thinkingLevel.trim() : '';
+        enabledSubAgents.push({
+          id: typeof obj.id === 'string' ? obj.id.slice(0, 80) : slug,
+          slug,
+          name: name.slice(0, 60),
+          description:
+            typeof obj.description === 'string' ? obj.description.trim().slice(0, 240) : name,
+          instructions: instructions.slice(0, 3000),
+          modelId: rawModelId && MODEL_ID_RE.test(rawModelId) ? rawModelId : undefined,
+          thinkingLevel:
+            rawAgentThinking && ALLOWED_THINKING_LEVELS.has(rawAgentThinking)
+              ? rawAgentThinking
+              : ROLE_DEFAULT_THINKING[slug],
+          toolPermissions,
+        });
       }
-      seenSlugs.add(slug);
-      const rawPerms = Array.isArray(obj.toolPermissions) ? obj.toolPermissions : [];
-      const toolPermissions = rawPerms.filter(
-        (p): p is SubAgentToolPermission => typeof p === 'string' && ALLOWED_SUBAGENT_PERMS.has(p),
-      );
-      const rawModelId = typeof obj.modelId === 'string' ? obj.modelId.trim() : '';
-      enabledSubAgents.push({
-        id: typeof obj.id === 'string' ? obj.id.slice(0, 80) : slug,
-        slug,
-        name: name.slice(0, 60),
-        description:
-          typeof obj.description === 'string' ? obj.description.trim().slice(0, 240) : name,
-        instructions: instructions.slice(0, 3000),
-        modelId: rawModelId && MODEL_ID_RE.test(rawModelId) ? rawModelId : undefined,
-        toolPermissions,
-      });
     }
   }
 
@@ -1822,23 +4448,226 @@ app.post('/api/agent/stream', async (req: Request, res: Response) => {
   const requestedId =
     typeof rawModelCfg.id === 'string' && MODEL_ID_RE.test(rawModelCfg.id.trim())
       ? rawModelCfg.id.trim()
-      : DEFAULT_MODEL_NAME;
+      : resumedTask?.requestedModel || DEFAULT_MODEL_NAME;
+  const autoRouteEnabled =
+    typeof rawModelCfg.autoRouteEnabled === 'boolean'
+      ? rawModelCfg.autoRouteEnabled
+      : resumedTask?.autoRouteEnabled ?? true;
+  const freeOnlyRouting =
+    typeof rawModelCfg.freeOnlyRouting === 'boolean'
+      ? rawModelCfg.freeOnlyRouting
+      : resumedTask?.freeOnlyRouting ?? true;
+  const requestedTimeoutMs =
+    typeof rawModelCfg.timeoutMs === 'number' && Number.isFinite(rawModelCfg.timeoutMs) && rawModelCfg.timeoutMs > 0
+      ? rawModelCfg.timeoutMs
+      : undefined;
   const engineMode: 'model' | 'agent' =
-    rawModelCfg.mode === 'agent' || requestedId.startsWith('antigravity-') || requestedId.startsWith('deep-research-')
+    resumedTask?.engineMode ??
+    (rawModelCfg.mode === 'agent' || requestedId.startsWith('antigravity-') || requestedId.startsWith('deep-research-')
       ? 'agent'
-      : 'model';
+      : 'model');
+  const orchestratorAgent = enabledSubAgents.find((sa) => sa.slug === 'shadow-swarm');
   const rawThinking =
-    typeof rawModelCfg.thinkingLevel === 'string' ? rawModelCfg.thinkingLevel : 'auto';
-  const resolvedThinking =
-    engineMode === 'model' ? resolveThinkingLevel(requestedId, rawThinking) : undefined;
+    resumedTask?.rawThinking ??
+    (typeof rawModelCfg.thinkingLevel === 'string' && rawModelCfg.thinkingLevel !== 'auto'
+      ? rawModelCfg.thinkingLevel
+      : persona?.thinkingLevel || orchestratorAgent?.thinkingLevel || ROLE_DEFAULT_THINKING['shadow-swarm']);
+  const requestedIdentity = classifyModelIdentity(requestedId);
+  if (requestedIdentity.isOpenAiOrPrismTarget) {
+    const reason =
+      requestedIdentity.kind === 'target_gpt63_astra'
+        ? `Exact target "${requestedId}" is not available through this backend without a paid OpenAI API key or ChatGPT Plus/Pro/Business subscription. Silent substitution is disabled so your requested target model identity is preserved.`
+        : `Requested Prism/Astra model "${requestedId}" (${requestedIdentity.label}) cannot be accessed here: Zhao73/free-astra targets legacy gpt-6-astra/gpt-5.6-* via browser cookies (unsupported in this Linux container, no cookie scraping). Silent substitution is disabled.`;
+    sendSse(res, 'error', { status: 400, message: reason });
+    res.end();
+    return;
+  }
+
+  const { routed: routedToolOpts, activeNames: routedMcpNames, skippedNames: skippedMcpNames } =
+    routeMcpTools(prompt, toolOpts, dynamicMcpRouting);
+
+  const preMatchedSkills = matchRelevantSkills(prompt, enabledSkills);
+  const loadedSkillNames = new Set<string>(
+    resumedTask ? resumedTask.loadedSkills : preMatchedSkills.map((s) => s.name.toLowerCase()),
+  );
 
   const activeSubAgents = engineMode === 'model' ? enabledSubAgents : [];
-  const tools = buildToolDeclarations(toolOpts, undefined, activeSubAgents);
-  const systemInstruction = buildSystemInstruction(
-    enabledSkills,
-    customConnectors,
-    activeSubAgents,
+  const orchestratorCandidates = buildModelCandidates(
+    'shadow-swarm',
+    requestedId,
+    autoRouteEnabled,
+    freeOnlyRouting,
+    {
+      requireTools: activeSubAgents.length > 0 || routedMcpNames.length > 0,
+      requireMultimodal: rawAttachments.some((a) => a.kind === 'image' || a.kind === 'document'),
+    },
   );
+  let lastModelUsed = resumedTask?.modelUsed || orchestratorCandidates[0] || requestedId;
+  let lastFallbackReason: string | undefined;
+  const resolvedThinking =
+    engineMode === 'model'
+      ? resolveThinkingLevel(orchestratorCandidates[0] ?? requestedId, rawThinking)
+      : undefined;
+  const tools = buildToolDeclarations(routedToolOpts, undefined, activeSubAgents);
+  const buildCurrentSystemInstruction = () =>
+    buildSystemInstruction(
+      enabledSkills,
+      loadedSkillNames,
+      routedToolOpts.customConnectors,
+      activeSubAgents,
+      persona,
+      requestedId,
+    );
+
+  const initialFileSnapshot = new Map<string, ProjectFileEntry>();
+  if (resumedTask) {
+    for (const f of resumedTask.initialFileSnapshot) {
+      initialFileSnapshot.set(f.path, { ...f });
+    }
+  } else {
+    for (const [k, v] of fileMap.entries()) {
+      initialFileSnapshot.set(k, { ...v });
+    }
+  }
+  let reviewRejectCount = resumedTask?.reviewRejectCount ?? 0;
+
+  const taskId =
+    resumedTask?.id ?? `task-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const taskSpace: 'workspace' | 'coding' =
+    resumedTask?.space ?? (req.body?.taskSpace === 'coding' ? 'coding' : 'workspace');
+  const runIdRef =
+    resumedTask?.runId ??
+    (typeof req.body?.runId === 'string' ? req.body.runId.slice(0, 80) : undefined);
+
+  const textParts: string[] = [];
+  if (!resumedTask) {
+    if (bundledContext) textParts.push(bundledContext);
+    for (const att of rawAttachments) {
+      if (att.kind === 'file' && att.textContent) {
+        textParts.push(`Attached file: ${att.name}\n\`\`\`\n${att.textContent.slice(0, 120_000)}\n\`\`\``);
+      }
+    }
+    textParts.push(prompt);
+  }
+  const combinedPromptText = resumedTask?.combinedPromptText ?? textParts.join('\n\n');
+
+  const mediaBlocks: Array<Record<string, unknown>> = [];
+  if (!resumedTask) {
+    for (const att of rawAttachments) {
+      if (att.kind === 'image' && att.base64Data && /^image\/(png|jpeg|webp|gif)$/i.test(att.mimeType)) {
+        mediaBlocks.push({ type: 'image', mime_type: att.mimeType, data: att.base64Data });
+      } else if (att.kind === 'document' && att.base64Data && att.mimeType === 'application/pdf') {
+        mediaBlocks.push({ type: 'document', mime_type: 'application/pdf', data: att.base64Data });
+      }
+    }
+  }
+
+  let providerState: ProviderTurnState = {
+    interactionId: previousInteractionId,
+    needsStatelessGeminiRebuild: Boolean(resumedTask?.needsStatelessGeminiRebuild),
+    geminiHistory: Array.isArray(resumedTask?.geminiHistory) ? [...resumedTask.geminiHistory] : [],
+  };
+  let pendingInput: unknown = resumedTask
+    ? resumedTask.pendingInput
+    : mediaBlocks.length > 0
+      ? [...mediaBlocks, { type: 'text', text: combinedPromptText }]
+      : combinedPromptText;
+  let combinedOutput = resumedTask?.combinedOutput ?? '';
+  const openAiMessages: OpenAiCompatMessage[] = resumedTask?.openAiMessages?.length
+    ? [...resumedTask.openAiMessages]
+    : [
+        { role: 'system', content: buildCurrentSystemInstruction() },
+        { role: 'user', content: combinedPromptText },
+      ];
+  const completedMap = new Map<string, CompletedToolCallRecord>();
+  const completedWriteSet = new Set<string>(resumedTask?.completedWriteKeys ?? []);
+  const completedWriteOutputs = new Map<string, Record<string, unknown>>();
+  const roundMetrics: RoundMetric[] = Array.isArray(resumedTask?.roundMetrics)
+    ? [...resumedTask.roundMetrics]
+    : [];
+  const modifiedSet = new Set<string>(resumedTask?.modifiedFiles ?? []);
+  const artifactSet = new Set<string>(resumedTask?.createdArtifacts ?? []);
+  if (resumedTask) {
+    for (const rec of resumedTask.completedToolCalls) {
+      completedMap.set(rec.key, rec);
+      completedMap.set(rec.callId, rec);
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  const taskRecord: PersistedWorkspaceTask = resumedTask ?? {
+    id: taskId,
+    space: taskSpace,
+    runId: runIdRef,
+    title: prompt.slice(0, 80),
+    prompt,
+    combinedPromptText,
+    status: 'running',
+    stage: 'initializing',
+    currentRound: 1,
+    requestedModel: requestedId,
+    modelUsed: lastModelUsed,
+    engineMode,
+    rawThinking,
+    autoRouteEnabled,
+    freeOnlyRouting,
+    dynamicMcpRouting,
+    interactionId: providerState.interactionId,
+    thoughtSignatures: [],
+    geminiHistory: providerState.geminiHistory,
+    needsStatelessGeminiRebuild: providerState.needsStatelessGeminiRebuild,
+    roundMetrics,
+    completedWriteKeys: Array.from(completedWriteSet),
+    combinedOutput,
+    loadedSkills: Array.from(loadedSkillNames),
+    reviewRejectCount,
+    pendingInput,
+    openAiMessages,
+    completedToolCalls: [],
+    pendingToolCalls: [],
+    modifiedFiles: [],
+    createdArtifacts: [],
+    fileSnapshotMap: Array.from(fileMap.values()),
+    initialFileSnapshot: Array.from(initialFileSnapshot.values()),
+    skills: enabledSkills,
+    subAgents: enabledSubAgents,
+    persona,
+    toolOpts: routedToolOpts,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+
+  const syncAndSaveTask = (
+    status: PersistedTaskStatus,
+    stage: string,
+    extra?: { waitUntil?: string; retryAfterSec?: number; errorMessage?: string; lastSuccessfulResult?: string },
+  ) => {
+    taskRecord.status = status;
+    taskRecord.stage = stage;
+    taskRecord.modelUsed = lastModelUsed;
+    taskRecord.interactionId = providerState.interactionId;
+    taskRecord.geminiHistory = providerState.geminiHistory;
+    taskRecord.needsStatelessGeminiRebuild = providerState.needsStatelessGeminiRebuild;
+    taskRecord.roundMetrics = roundMetrics;
+    taskRecord.completedWriteKeys = Array.from(completedWriteSet);
+    taskRecord.combinedOutput = combinedOutput;
+    taskRecord.loadedSkills = Array.from(loadedSkillNames);
+    taskRecord.reviewRejectCount = reviewRejectCount;
+    taskRecord.pendingInput = pendingInput;
+    taskRecord.openAiMessages = openAiMessages;
+    taskRecord.modifiedFiles = Array.from(modifiedSet);
+    taskRecord.createdArtifacts = Array.from(artifactSet);
+    taskRecord.fileSnapshotMap = Array.from(fileMap.values());
+    taskRecord.waitUntil = extra?.waitUntil;
+    taskRecord.retryAfterSec = extra?.retryAfterSec;
+    taskRecord.errorMessage = extra?.errorMessage;
+    if (extra?.lastSuccessfulResult) {
+      taskRecord.lastSuccessfulResult = extra.lastSuccessfulResult.slice(0, 4000);
+    }
+    taskRecord.updatedAt = new Date().toISOString();
+    taskStore.set(taskRecord.id, taskRecord);
+    saveTasks();
+  };
 
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -1846,43 +4675,435 @@ app.post('/api/agent/stream', async (req: Request, res: Response) => {
   res.flushHeaders?.();
 
   let clientClosed = false;
-  req.on('close', () => {
-    clientClosed = true;
+  res.on('close', () => {
+    if (!res.writableEnded) {
+      clientClosed = true;
+    }
   });
 
-  try {
-    const ai = getGenAIClient();
-    let currentInteractionId = previousInteractionId;
-    let pendingInput: unknown = prompt;
-    let combinedOutput = '';
-    const totalUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+  const emitTaskState = () => {
+    sendSse(res, 'task_state', serializeTaskSummary(taskRecord));
+  };
 
-    if (enabledSkills.length > 0 && engineMode === 'model') {
+  syncAndSaveTask('running', resumedTask ? `resuming_round_${taskRecord.currentRound}` : 'starting');
+  emitTaskState();
+
+  const totalUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+
+  const executeTrackedToolCall = async (
+    round: number,
+    call: PendingToolCallItem,
+  ): Promise<Record<string, unknown>> => {
+    const { key, argsHash } = buildToolIdempotencyKey(round, call.name, call.args);
+    const existing = completedMap.get(key) ?? completedMap.get(call.id);
+    if (existing) {
       sendSse(res, 'step', {
-        id: `skills-${Date.now()}`,
+        id: `idemp-${call.id}-${Date.now()}`,
         type: 'thought',
-        title: `Loaded ${enabledSkills.length} active ${enabledSkills.length === 1 ? 'skill' : 'skills'}`,
-        summary: enabledSkills.map((s) => s.name).join(' · '),
+        title: `Idempotent replay: ${call.name}`,
+        summary: `Reused saved result from round ${existing.round} (prevented duplicate execution).`,
         timestamp: new Date().toISOString(),
-        turn: 0,
+        turn: round,
+      });
+      return existing.output;
+    }
+
+    const ai = getGenAIClient();
+    let toolOutput: Record<string, unknown>;
+    const newlyModified: string[] = [];
+    const newlyCreated: string[] = [];
+
+    if (call.name === 'load_skill') {
+      const skillName = String(call.args.name ?? '').trim();
+      const found = enabledSkills.find(
+        (s) => s.name.toLowerCase() === skillName.toLowerCase(),
+      );
+      if (!found) {
+        throw new Error(`Skill "${skillName}" is not enabled.`);
+      }
+      loadedSkillNames.add(found.name.toLowerCase());
+      sendSse(res, 'step', {
+        id: `skill-load-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        type: 'skill_load',
+        title: `SKILL.md loaded: ${found.name}`,
+        summary: found.description || 'Activated on demand',
+        timestamp: new Date().toISOString(),
+        turn: round,
+      });
+      toolOutput = {
+        ok: true,
+        name: found.name,
+        instructions: found.instructions,
+      };
+    } else if (call.name === 'update_swarm_state') {
+      const phase = String(call.args.phase ?? '').trim();
+      const tasks = Array.isArray(call.args.tasks)
+        ? call.args.tasks.filter((t): t is string => typeof t === 'string').slice(0, 8)
+        : [];
+      const note = typeof call.args.note === 'string' ? call.args.note : undefined;
+      sendSse(res, 'step', {
+        id: `swarm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        type: 'thought',
+        title: `Shadow Swarm: ${phase}`,
+        summary: tasks.length > 0 ? tasks.join(' -> ') : note,
+        detail: note ? `${tasks.join('\n')}\n\n${note}`.trim() : tasks.join('\n'),
+        timestamp: new Date().toISOString(),
+        turn: round,
+      });
+      toolOutput = { ok: true, phase, reviewRejectCount };
+    } else if (call.name === 'delegate_subagent') {
+      const targetSlug = String(call.args.subagent_id ?? '').trim().toLowerCase();
+      const taskText = String(call.args.task ?? '').trim();
+      const rawContextText =
+        typeof call.args.context === 'string' ? call.args.context.trim() : undefined;
+      const subAgent = activeSubAgents.find((sa) => sa.slug === targetSlug);
+      if (!subAgent) {
+        throw new Error(`Shadow 5 member "${targetSlug}" is not enabled.`);
+      }
+      if (!taskText) {
+        throw new Error('Sub-agent task cannot be empty.');
+      }
+      if (targetSlug === 'coder' && reviewRejectCount >= MAX_REVIEW_REJECT_LOOPS) {
+        const escMsg = `Reviewer rejected changes ${reviewRejectCount} times. Automatic retry cap (2 loops) reached. Stop retrying and escalate directly to the user with the concrete findings and choices.`;
+        sendSse(res, 'step', {
+          id: `esc-${Date.now()}`,
+          type: 'escalation',
+          title: 'Escalated to user (2-loop retry cap)',
+          summary: escMsg,
+          timestamp: new Date().toISOString(),
+          turn: round,
+        });
+        toolOutput = { ok: false, escalated: true, reviewRejectCount, error: escMsg };
+      } else {
+        const isolatedContext =
+          targetSlug === 'reviewer'
+            ? `Diff snapshot (blind review; coder thought process removed):\n\n${buildBlindDiffSummary(initialFileSnapshot, fileMap)}`
+            : rawContextText;
+        const activeSkillObjects = enabledSkills.filter((s) =>
+          loadedSkillNames.has(s.name.toLowerCase()),
+        );
+        sendSse(res, 'status', {
+          phase: `Running ${subAgent.name} (isolated)...`,
+          round,
+        });
+        const subRes = await runSubAgent({
+          ai,
+          subAgent,
+          task: taskText,
+          context: isolatedContext,
+          workspaceModelId: requestedId,
+          rawThinking,
+          autoRouteEnabled,
+          freeOnlyRouting,
+          skills: activeSkillObjects,
+          toolOpts: routedToolOpts,
+          fileMap,
+          res,
+          isClientClosed: () => clientClosed,
+          parentRound: round,
+          timeoutOverrideMs: requestedTimeoutMs,
+        });
+        totalUsage.inputTokens += subRes.usage.inputTokens;
+        totalUsage.outputTokens += subRes.usage.outputTokens;
+        totalUsage.totalTokens += subRes.usage.totalTokens;
+        newlyModified.push(...subRes.modifiedFiles);
+        newlyCreated.push(...subRes.createdArtifacts);
+
+        let verdict: string | undefined;
+        if (targetSlug === 'reviewer' && subRes.ok) {
+          verdict = parseReviewerVerdict(subRes.summary);
+          if (verdict === 'reject') {
+            reviewRejectCount += 1;
+            if (reviewRejectCount >= MAX_REVIEW_REJECT_LOOPS) {
+              sendSse(res, 'step', {
+                id: `esc-rev-${Date.now()}`,
+                type: 'escalation',
+                title: `Reviewer reject ${reviewRejectCount}/${MAX_REVIEW_REJECT_LOOPS}: Escalating to user`,
+                summary: 'Retry cap reached. Do not send back to Coder automatically.',
+                timestamp: new Date().toISOString(),
+                turn: round,
+              });
+            }
+          }
+        }
+
+        toolOutput = {
+          ...subRes,
+          ...(verdict ? { verdict, reviewRejectCount, retryCapReached: reviewRejectCount >= MAX_REVIEW_REJECT_LOOPS } : {}),
+        };
+      }
+    } else if (call.name === 'run_parallel_subagents') {
+      const rawTasks = Array.isArray(call.args.tasks) ? call.args.tasks : [];
+      const tasks = rawTasks
+        .slice(0, MAX_PARALLEL_SUBAGENTS)
+        .filter((t): t is Record<string, unknown> => Boolean(t) && typeof t === 'object');
+      if (tasks.length === 0) {
+        throw new Error('Provide at least one task for run_parallel_subagents.');
+      }
+      const activeSkillObjects = enabledSkills.filter((s) =>
+        loadedSkillNames.has(s.name.toLowerCase()),
+      );
+      sendSse(res, 'status', {
+        phase: `Running ${tasks.length} Shadow 5 members in parallel...`,
+        round,
+      });
+      const results = await Promise.all(
+        tasks.map(async (t) => {
+          const targetSlug = String(t.subagent_id ?? '').trim().toLowerCase();
+          const taskText = String(t.task ?? '').trim();
+          const rawContextText =
+            typeof t.context === 'string' ? t.context.trim() : undefined;
+          const subAgent = activeSubAgents.find((sa) => sa.slug === targetSlug);
+          if (!subAgent || !taskText) {
+            return {
+              ok: false,
+              subAgentId: targetSlug || 'unknown',
+              subAgentName: targetSlug || 'Unknown',
+              error: !subAgent
+                ? `Shadow 5 member "${targetSlug}" is not enabled.`
+                : 'Task cannot be empty.',
+              summary: '',
+              modifiedFiles: [],
+              createdArtifacts: [],
+              durationMs: 0,
+            };
+          }
+          if (targetSlug === 'coder' && reviewRejectCount >= MAX_REVIEW_REJECT_LOOPS) {
+            return {
+              ok: false,
+              escalated: true,
+              subAgentId: targetSlug,
+              subAgentName: subAgent.name,
+              error: 'Reviewer retry cap (2 loops) reached. Escalate to user.',
+              summary: '',
+              modifiedFiles: [],
+              createdArtifacts: [],
+              durationMs: 0,
+            };
+          }
+          const isolatedContext =
+            targetSlug === 'reviewer'
+              ? `Diff snapshot (blind review; coder thought process removed):\n\n${buildBlindDiffSummary(initialFileSnapshot, fileMap)}`
+              : rawContextText;
+          const subRes = await runSubAgent({
+            ai,
+            subAgent,
+            task: taskText,
+            context: isolatedContext,
+            workspaceModelId: requestedId,
+            rawThinking,
+            autoRouteEnabled,
+            freeOnlyRouting,
+            skills: activeSkillObjects,
+            toolOpts: routedToolOpts,
+            fileMap,
+            res,
+            isClientClosed: () => clientClosed,
+            parentRound: round,
+            timeoutOverrideMs: requestedTimeoutMs,
+          });
+          totalUsage.inputTokens += subRes.usage.inputTokens;
+          totalUsage.outputTokens += subRes.usage.outputTokens;
+          totalUsage.totalTokens += subRes.usage.totalTokens;
+          newlyModified.push(...subRes.modifiedFiles);
+          newlyCreated.push(...subRes.createdArtifacts);
+          return subRes;
+        }),
+      );
+      toolOutput = {
+        ok: results.every((r) => r.ok),
+        count: results.length,
+        results,
+      };
+    } else {
+      const guarded = await runWithWriteOnceGuard({
+        name: call.name,
+        args: call.args,
+        completedWriteSet,
+        completedWriteOutputs,
+        execute: () =>
+          executeWorkspaceTool({
+            callName: call.name,
+            args: call.args,
+            fileMap,
+            toolOpts: routedToolOpts,
+            res,
+          }),
+      });
+      if (guarded.replayed) {
+        sendSse(res, 'step', {
+          id: `write-once-${call.id}-${Date.now()}`,
+          type: 'thought',
+          title: `Write-once guard: ${call.name}`,
+          summary: `Skipped duplicate completed write (${guarded.writeKey}) after timeout/retry.`,
+          timestamp: new Date().toISOString(),
+          turn: round,
+        });
+      }
+      toolOutput = guarded.output;
+      newlyModified.push(...guarded.modifiedFiles);
+      newlyCreated.push(...guarded.createdArtifacts);
+    }
+
+    for (const f of newlyModified) modifiedSet.add(f);
+    for (const a of newlyCreated) artifactSet.add(a);
+
+    if (toolOutput.ok !== false) {
+      const record: CompletedToolCallRecord = {
+        key,
+        callId: call.id,
+        round,
+        name: call.name,
+        argsHash,
+        output: toolOutput,
+        modifiedFiles: newlyModified,
+        createdArtifacts: newlyCreated,
+        completedAt: new Date().toISOString(),
+      };
+      completedMap.set(key, record);
+      completedMap.set(call.id, record);
+      taskRecord.completedToolCalls.push(record);
+      syncAndSaveTask('running', `completed_${call.name}`, {
+        lastSuccessfulResult: `${call.name} completed at round ${round}`,
       });
     }
 
-    if (activeSubAgents.length > 0) {
+    return toolOutput;
+  };
+
+  let activeRoundCallStartedAt: string | undefined;
+
+  try {
+    const ai = getGenAIClient();
+
+    if (resumedTask) {
+      sendSse(res, 'step', {
+        id: `resume-${Date.now()}`,
+        type: 'task_state',
+        title: `Resuming task (${taskRecord.completedToolCalls.length} completed tool${taskRecord.completedToolCalls.length === 1 ? '' : 's'} preserved)`,
+        summary: `Continuing from round ${taskRecord.currentRound} (stage: ${taskRecord.stage}). Already-completed file writes are skipped idempotently.`,
+        timestamp: new Date().toISOString(),
+        turn: taskRecord.currentRound,
+      });
+      // Sync any files already saved in the checkpoint back to client editor
+      for (const fPath of taskRecord.modifiedFiles) {
+        const entry = fileMap.get(fPath);
+        if (entry) {
+          sendSse(res, 'file_write', {
+            path: entry.path,
+            content: entry.content,
+            language: entry.language,
+            updatedAt: new Date().toISOString(),
+            source: 'agent',
+          });
+        }
+      }
+      if (combinedOutput) {
+        sendSse(res, 'text', { text: combinedOutput });
+      }
+    } else if (engineMode === 'model') {
+      sendSse(res, 'step', {
+        id: `mcp-route-${Date.now()}`,
+        type: 'mcp_route',
+        title: dynamicMcpRouting ? 'Dynamic MCP router' : 'All enabled MCPs attached',
+        summary: `Active: ${routedMcpNames.length ? routedMcpNames.join(', ') : 'none'}${skippedMcpNames.length ? ` · Skipped: ${skippedMcpNames.join(', ')}` : ''}`,
+        timestamp: new Date().toISOString(),
+        turn: 0,
+      });
+
+      if (preMatchedSkills.length > 0) {
+        sendSse(res, 'step', {
+          id: `skills-${Date.now()}`,
+          type: 'skill_load',
+          title: `Progressive disclosure: ${preMatchedSkills.length} ${preMatchedSkills.length === 1 ? 'skill' : 'skills'} activated`,
+          summary: preMatchedSkills.map((s) => s.name).join(' · '),
+          timestamp: new Date().toISOString(),
+          turn: 0,
+        });
+      } else if (enabledSkills.length > 0) {
+        sendSse(res, 'step', {
+          id: `skills-cat-${Date.now()}`,
+          type: 'thought',
+          title: `Skills catalog ready (${enabledSkills.length})`,
+          summary: 'Metadata only; full SKILL.md loads on demand via load_skill.',
+          timestamp: new Date().toISOString(),
+          turn: 0,
+        });
+      }
+    }
+
+    if (!resumedTask && activeSubAgents.length > 0) {
       sendSse(res, 'step', {
         id: `roster-${Date.now()}`,
         type: 'thought',
-        title: `Sub-agents ready (${activeSubAgents.length})`,
+        title: `Shadow Swarm leading The Shadow 5`,
         summary: activeSubAgents.map((sa) => sa.name).join(' · '),
         timestamp: new Date().toISOString(),
         turn: 0,
       });
     }
 
+    // Complete any unfinished pendingToolCalls saved before an interruption
+    let startRound = Math.max(1, taskRecord.currentRound);
+    if (resumedTask && taskRecord.pendingToolCalls.length > 0) {
+      const resumedResults: Array<{
+        type: 'function_result';
+        call_id: string;
+        name: string;
+        result: string;
+      }> = [];
+      for (const call of taskRecord.pendingToolCalls) {
+        let toolOutput: Record<string, unknown>;
+        try {
+          toolOutput = await executeTrackedToolCall(startRound, call);
+        } catch (toolErr) {
+          toolOutput = {
+            ok: false,
+            error: toolErr instanceof Error ? toolErr.message : String(toolErr),
+          };
+        }
+        const serialized = JSON.stringify(toolOutput);
+        sendSse(res, 'step', {
+          id: `fn-res-${call.id}`,
+          type: 'function_result',
+          title: `Result: ${call.name}`,
+          summary: toolOutput.ok ? 'Completed' : String(toolOutput.error ?? 'Error'),
+          resultPreview: serialized.slice(0, 500),
+          timestamp: new Date().toISOString(),
+          turn: startRound,
+        });
+        resumedResults.push({
+          type: 'function_result',
+          call_id: call.id,
+          name: call.name,
+          result: serialized,
+        });
+        openAiMessages.push({
+          role: 'tool',
+          tool_call_id: call.id,
+          name: call.name,
+          content: serialized.slice(0, 12_000),
+        });
+      }
+      pendingInput = resumedResults;
+      taskRecord.pendingToolCalls = [];
+      startRound += 1;
+      taskRecord.currentRound = startRound;
+      syncAndSaveTask('running', `resumed_pending_tools_round_${startRound}`);
+    }
+
     const maxRounds = engineMode === 'agent' ? 1 : MAX_TOOL_ROUNDS;
 
-    for (let round = 1; round <= maxRounds; round++) {
+    for (let round = startRound; round <= maxRounds; round++) {
       if (clientClosed) break;
+
+      taskRecord.currentRound = round;
+      providerState = {
+        ...providerState,
+        geminiHistory: appendPendingInputToGeminiHistory(providerState.geminiHistory, pendingInput),
+      };
+      syncAndSaveTask('running', `calling_model_round_${round}`);
+      emitTaskState();
 
       const payload: Record<string, unknown> =
         engineMode === 'agent'
@@ -1894,15 +5115,27 @@ app.post('/api/agent/stream', async (req: Request, res: Response) => {
           : {
               model: requestedId,
               input: pendingInput,
-              system_instruction: systemInstruction,
               tools,
             };
 
-      if (engineMode === 'model' && resolvedThinking) {
-        payload.generation_config = { thinking_level: resolvedThinking };
+      // Send system_instruction on initial interaction or stateless Gemini rebuild
+      if (engineMode === 'model' && (!providerState.interactionId || providerState.needsStatelessGeminiRebuild)) {
+        payload.system_instruction = buildCurrentSystemInstruction();
       }
-      if (currentInteractionId) {
-        payload.previous_interaction_id = currentInteractionId;
+
+      if (engineMode === 'model') {
+        const genConfig: Record<string, unknown> = {};
+        if (resolvedThinking) genConfig.thinking_level = resolvedThinking;
+        if (persona?.maxOutputTokens) genConfig.max_output_tokens = persona.maxOutputTokens;
+        if (typeof persona?.temperature === 'number' && supportsSamplingParams(requestedId)) {
+          genConfig.temperature = persona.temperature;
+        }
+        if (Object.keys(genConfig).length > 0) {
+          payload.generation_config = genConfig;
+        }
+      }
+      if (providerState.interactionId && !providerState.needsStatelessGeminiRebuild) {
+        payload.previous_interaction_id = providerState.interactionId;
       }
 
       sendSse(res, 'status', {
@@ -1915,21 +5148,55 @@ app.post('/api/agent/stream', async (req: Request, res: Response) => {
         round,
       });
 
-      const interaction = (await ai.interactions.create(
-        payload as Parameters<typeof ai.interactions.create>[0],
-      )) as unknown as {
-        id?: string;
-        output_text?: string;
-        steps?: Array<Record<string, unknown>>;
-        usage?: {
-          total_input_tokens?: number;
-          total_output_tokens?: number;
-          total_tokens?: number;
-        };
-      };
+      activeRoundCallStartedAt = new Date().toISOString();
 
-      if (interaction.id) {
-        currentInteractionId = interaction.id;
+      const interaction = await callModelWithBackoffAndFallback({
+        ai,
+        candidates: orchestratorCandidates,
+        basePayload: payload,
+        engineMode,
+        rawThinking,
+        systemInstruction: buildCurrentSystemInstruction(),
+        pendingInput,
+        priorOutput: combinedOutput,
+        openAiMessages,
+        geminiHistory: providerState.geminiHistory,
+        needsStatelessGeminiRebuild: providerState.needsStatelessGeminiRebuild,
+        timeoutOverrideMs: requestedTimeoutMs,
+        tools,
+        persona,
+        res,
+        round,
+        label: `Shadow Swarm (${rawThinking})`,
+        isClientClosed: () => clientClosed,
+      });
+
+      if (interaction.openAiAssistantMsg) {
+        openAiMessages.push(interaction.openAiAssistantMsg);
+      }
+      const usedProvider = getModelProvider(interaction.modelUsed);
+      if (interaction.thoughtSignatures?.length && usedProvider === 'google') {
+        taskRecord.thoughtSignatures = [
+          ...(taskRecord.thoughtSignatures ?? []),
+          ...interaction.thoughtSignatures,
+        ].slice(-40);
+      }
+      const roundTextPreview =
+        extractModelOutputText(Array.isArray(interaction.steps) ? interaction.steps : []) ||
+        interaction.output_text ||
+        '';
+      providerState = applyProviderTurnTransition({
+        state: providerState,
+        provider: usedProvider,
+        interactionId: interaction.id,
+        steps: interaction.steps,
+        outputText: roundTextPreview,
+      });
+      if (interaction.modelUsed) {
+        lastModelUsed = interaction.modelUsed;
+      }
+      if (interaction.fallbackReason) {
+        lastFallbackReason = interaction.fallbackReason;
       }
 
       if (interaction.usage) {
@@ -1939,11 +5206,7 @@ app.post('/api/agent/stream', async (req: Request, res: Response) => {
       }
 
       const steps = Array.isArray(interaction.steps) ? interaction.steps : [];
-      const pendingCalls: Array<{
-        id: string;
-        name: string;
-        args: Record<string, unknown>;
-      }> = [];
+      const pendingCalls: PendingToolCallItem[] = [];
 
       for (const step of steps) {
         const stepType = String(step.type ?? '');
@@ -2053,7 +5316,31 @@ app.post('/api/agent/stream', async (req: Request, res: Response) => {
         sendSse(res, 'text', { text: combinedOutput });
       }
 
-      if (pendingCalls.length === 0) break;
+      if (pendingCalls.length === 0) {
+        const finalMetric = buildRoundMetricRecord({
+          round,
+          modelId: interaction.modelUsed || lastModelUsed,
+          provider: usedProvider,
+          startedAt: interaction.metrics?.startedAt ?? activeRoundCallStartedAt ?? new Date().toISOString(),
+          completedAt: interaction.metrics?.completedAt ?? new Date().toISOString(),
+          firstTokenMs: interaction.metrics?.firstTokenMs ?? null,
+          completionMs: interaction.metrics?.completionMs ?? 0,
+          retries: interaction.metrics?.retries ?? 0,
+          backoffMs: interaction.metrics?.backoffMs ?? 0,
+          toolTimeMs: 0,
+          thinkingTokens: interaction.metrics?.thinkingTokens ?? Number(interaction.usage?.total_thought_tokens ?? 0),
+          timeoutMs: interaction.metrics?.timeoutMs ?? getModelTimeoutMs(interaction.modelUsed || lastModelUsed, requestedTimeoutMs),
+          timedOut: false,
+        });
+        roundMetrics.push(finalMetric);
+        console.info('[round-metrics]', JSON.stringify(finalMetric));
+        sendSse(res, 'round_metrics', finalMetric);
+        break;
+      }
+
+      taskRecord.pendingToolCalls = [...pendingCalls];
+      syncAndSaveTask('running', `executing_tools_round_${round}`);
+      emitTaskState();
 
       const functionResults: Array<{
         type: 'function_result';
@@ -2062,111 +5349,11 @@ app.post('/api/agent/stream', async (req: Request, res: Response) => {
         result: string;
       }> = [];
 
+      const toolPhaseStart = Date.now();
       for (const call of pendingCalls) {
         let toolOutput: Record<string, unknown>;
         try {
-          if (call.name === 'delegate_subagent') {
-            const targetSlug = String(call.args.subagent_id ?? '').trim().toLowerCase();
-            const taskText = String(call.args.task ?? '').trim();
-            const contextText =
-              typeof call.args.context === 'string' ? call.args.context.trim() : undefined;
-            const subAgent = activeSubAgents.find((sa) => sa.slug === targetSlug);
-            if (!subAgent) {
-              throw new Error(`Sub-agent "${targetSlug}" is not enabled.`);
-            }
-            if (!taskText) {
-              throw new Error('Sub-agent task cannot be empty.');
-            }
-            sendSse(res, 'status', {
-              phase: `Running sub-agent: ${subAgent.name}...`,
-              round,
-            });
-            const subRes = await runSubAgent({
-              ai,
-              subAgent,
-              task: taskText,
-              context: contextText,
-              workspaceModelId: requestedId,
-              rawThinking,
-              skills: enabledSkills,
-              toolOpts,
-              fileMap,
-              res,
-              isClientClosed: () => clientClosed,
-              parentRound: round,
-            });
-            totalUsage.inputTokens += subRes.usage.inputTokens;
-            totalUsage.outputTokens += subRes.usage.outputTokens;
-            totalUsage.totalTokens += subRes.usage.totalTokens;
-            toolOutput = subRes;
-          } else if (call.name === 'run_parallel_subagents') {
-            const rawTasks = Array.isArray(call.args.tasks) ? call.args.tasks : [];
-            const tasks = rawTasks
-              .slice(0, MAX_PARALLEL_SUBAGENTS)
-              .filter((t): t is Record<string, unknown> => Boolean(t) && typeof t === 'object');
-            if (tasks.length === 0) {
-              throw new Error('Provide at least one task for run_parallel_subagents.');
-            }
-            sendSse(res, 'status', {
-              phase: `Running ${tasks.length} sub-agents in parallel...`,
-              round,
-            });
-            const results = await Promise.all(
-              tasks.map(async (t) => {
-                const targetSlug = String(t.subagent_id ?? '').trim().toLowerCase();
-                const taskText = String(t.task ?? '').trim();
-                const contextText =
-                  typeof t.context === 'string' ? t.context.trim() : undefined;
-                const subAgent = activeSubAgents.find((sa) => sa.slug === targetSlug);
-                if (!subAgent || !taskText) {
-                  return {
-                    ok: false,
-                    subAgentId: targetSlug || 'unknown',
-                    subAgentName: targetSlug || 'Unknown',
-                    error: !subAgent
-                      ? `Sub-agent "${targetSlug}" is not enabled.`
-                      : 'Task cannot be empty.',
-                    summary: '',
-                    modifiedFiles: [],
-                    createdArtifacts: [],
-                    durationMs: 0,
-                  };
-                }
-                const subRes = await runSubAgent({
-                  ai,
-                  subAgent,
-                  task: taskText,
-                  context: contextText,
-                  workspaceModelId: requestedId,
-                  rawThinking,
-                  skills: enabledSkills,
-                  toolOpts,
-                  fileMap,
-                  res,
-                  isClientClosed: () => clientClosed,
-                  parentRound: round,
-                });
-                totalUsage.inputTokens += subRes.usage.inputTokens;
-                totalUsage.outputTokens += subRes.usage.outputTokens;
-                totalUsage.totalTokens += subRes.usage.totalTokens;
-                return subRes;
-              }),
-            );
-            toolOutput = {
-              ok: results.every((r) => r.ok),
-              count: results.length,
-              results,
-            };
-          } else {
-            const exec = await executeWorkspaceTool({
-              callName: call.name,
-              args: call.args,
-              fileMap,
-              toolOpts,
-              res,
-            });
-            toolOutput = exec.output;
-          }
+          toolOutput = await executeTrackedToolCall(round, call);
         } catch (toolErr) {
           toolOutput = {
             ok: false,
@@ -2191,20 +5378,127 @@ app.post('/api/agent/stream', async (req: Request, res: Response) => {
           name: call.name,
           result: serialized,
         });
+        openAiMessages.push({
+          role: 'tool',
+          tool_call_id: call.id,
+          name: call.name,
+          content: serialized.slice(0, 12_000),
+        });
       }
+      const toolTimeMs = Date.now() - toolPhaseStart;
+
+      const roundMetric = buildRoundMetricRecord({
+        round,
+        modelId: interaction.modelUsed || lastModelUsed,
+        provider: usedProvider,
+        startedAt: interaction.metrics?.startedAt ?? activeRoundCallStartedAt ?? new Date().toISOString(),
+        completedAt: new Date().toISOString(),
+        firstTokenMs: interaction.metrics?.firstTokenMs ?? null,
+        completionMs: interaction.metrics?.completionMs ?? 0,
+        retries: interaction.metrics?.retries ?? 0,
+        backoffMs: interaction.metrics?.backoffMs ?? 0,
+        toolTimeMs,
+        thinkingTokens: interaction.metrics?.thinkingTokens ?? Number(interaction.usage?.total_thought_tokens ?? 0),
+        timeoutMs: interaction.metrics?.timeoutMs ?? getModelTimeoutMs(interaction.modelUsed || lastModelUsed, requestedTimeoutMs),
+        timedOut: false,
+      });
+      roundMetrics.push(roundMetric);
+      console.info('[round-metrics]', JSON.stringify(roundMetric));
+      sendSse(res, 'round_metrics', roundMetric);
 
       pendingInput = functionResults;
+      taskRecord.pendingToolCalls = [];
+      taskRecord.currentRound = round + 1;
+      syncAndSaveTask('running', `awaiting_round_${round + 1}`, {
+        lastSuccessfulResult: combinedOutput || `Completed ${pendingCalls.length} tool call(s) at round ${round}`,
+      });
     }
 
+    if (clientClosed) {
+      syncAndSaveTask('recoverable', `interrupted_at_round_${taskRecord.currentRound}`, {
+        errorMessage: 'Stream connection closed before completion; task saved for resume.',
+        lastSuccessfulResult: combinedOutput || undefined,
+      });
+      return;
+    }
+
+    syncAndSaveTask('completed', 'completed', {
+      lastSuccessfulResult: combinedOutput || 'Completed.',
+    });
+    emitTaskState();
+
+    const usedIdentity = classifyModelIdentity(lastModelUsed);
     sendSse(res, 'done', {
-      interactionId: currentInteractionId,
+      taskId: taskRecord.id,
+      taskStatus: 'completed',
+      interactionId: providerState.interactionId,
       text: combinedOutput,
       usage: totalUsage.totalTokens > 0 ? totalUsage : undefined,
+      requestedModel: requestedId,
+      modelUsed: lastModelUsed,
+      provider: getModelProvider(lastModelUsed),
+      modelClass: usedIdentity.kind,
+      modelClassLabel: usedIdentity.label,
+      substituted: lastModelUsed !== requestedId,
+      fallbackReason: lastModelUsed !== requestedId ? lastFallbackReason : undefined,
+      roundMetrics,
+      succeeded: true,
     });
   } catch (err) {
     const formatted = formatApiError(err);
+    const timedOut = err instanceof ModelTimeoutError || isTimeoutError(err);
+    const failedModelId = lastModelUsed || requestedId;
+    const failedMetric = buildRoundMetricRecord({
+      round: taskRecord.currentRound,
+      modelId: failedModelId,
+      provider: getModelProvider(failedModelId),
+      startedAt: activeRoundCallStartedAt ?? new Date().toISOString(),
+      completedAt: new Date().toISOString(),
+      firstTokenMs: null,
+      completionMs: timedOut
+        ? (err instanceof ModelTimeoutError ? err.timeoutMs : getModelTimeoutMs(failedModelId, requestedTimeoutMs))
+        : 0,
+      retries: 0,
+      backoffMs: 0,
+      toolTimeMs: 0,
+      thinkingTokens: 0,
+      timeoutMs: getModelTimeoutMs(failedModelId, requestedTimeoutMs),
+      timedOut,
+    });
+    roundMetrics.push(failedMetric);
+    console.info('[round-metrics]', JSON.stringify(failedMetric));
+    sendSse(res, 'round_metrics', failedMetric);
+
+    const isQuotaWait =
+      err instanceof ProviderUnavailableError || formatted.status === 429 || isRateLimitOrQuotaError(err);
+    const waitUntil =
+      (err as { waitUntil?: string } | null)?.waitUntil ??
+      (formatted.retryAfterSec
+        ? new Date(Date.now() + formatted.retryAfterSec * 1000).toISOString()
+        : undefined);
+    const recoveryStatus: PersistedTaskStatus = isQuotaWait ? 'waiting_for_provider' : 'recoverable';
+    syncAndSaveTask(
+      recoveryStatus,
+      isQuotaWait
+        ? 'waiting_for_provider_quota'
+        : timedOut
+          ? `timed_out_at_round_${taskRecord.currentRound}`
+          : `paused_at_round_${taskRecord.currentRound}`,
+      {
+        waitUntil,
+        retryAfterSec: formatted.retryAfterSec,
+        errorMessage: formatted.message,
+        lastSuccessfulResult: combinedOutput || undefined,
+      },
+    );
+    emitTaskState();
     sendSse(res, 'error', {
+      taskId: taskRecord.id,
+      taskStatus: recoveryStatus,
+      waitUntil,
+      retryAfterSec: formatted.retryAfterSec,
       status: formatted.status,
+      timedOut,
       message: formatted.message,
     });
   } finally {
