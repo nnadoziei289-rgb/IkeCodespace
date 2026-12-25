@@ -1,0 +1,2234 @@
+{
+  "phase": 1,
+  "startedAt": "2026-12-24T12:07:54.877Z",
+  "completedAt": "2026-12-24T12:09:45.132Z",
+  "estimate": {
+    "grandTotal": 30,
+    "breakdown": {
+      "gemini-3.5-flash-lite": {
+        "iterationsPerCheck": 10,
+        "estimatedRequests": 30,
+        "perCheck": {
+          "invalidArgRecovery": 30
+        }
+      }
+    }
+  },
+  "actualRequestsSent": 30,
+  "unconfiguredProviders": {
+    "openrouter": "not_tested (OPENROUTER_API_KEY unset)",
+    "nvidiaNim": "not_tested (NVIDIA_API_KEY unset)",
+    "openaiCompat": "not_tested (OPENAI_COMPAT_BASE_URL unset)"
+  },
+  "models": {
+    "gemini-3.5-flash-lite": {
+      "modelId": "gemini-3.5-flash-lite",
+      "targetIterations": 10,
+      "stoppedOn429": false,
+      "requestsSent": 30,
+      "checks": {
+        "invalidArgRecovery": {
+          "status": "passed",
+          "attempted": 10,
+          "passed": 10,
+          "failed": 0,
+          "quotaBlocked": 0,
+          "passRate": "10/10",
+          "avgLatencyMs": 11025,
+          "runs": [
+            {
+              "iteration": 1,
+              "passed": true,
+              "requestsSent": 3,
+              "latencyMs": 8650,
+              "reason": null,
+              "rawCalls": [
+                {
+                  "round": 1,
+                  "startedAt": "2026-12-24T12:07:54.878Z",
+                  "firstTokenMs": null,
+                  "completionMs": 2008,
+                  "latencyMs": 2008,
+                  "retries": 0,
+                  "backoffMs": 0,
+                  "toolTimeMs": 0,
+                  "thinkingTokens": 107,
+                  "request": {
+                    "model": "gemini-3.5-flash-lite",
+                    "input": "Call echo_check with token \"bad\". When the tool rejects it, you MUST fix the token to start with \"ok_\", retry echo_check, and after the retry succeeds return a final answer containing the secret value.",
+                    "tools": [
+                      {
+                        "type": "function",
+                        "name": "echo_check",
+                        "description": "Validate token and return verification data. Token must start with \"ok_\".",
+                        "parameters": {
+                          "type": "object",
+                          "properties": {
+                            "token": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "token"
+                          ]
+                        }
+                      }
+                    ],
+                    "generation_config": {
+                      "thinking_level": "low"
+                    }
+                  },
+                  "interactionId": "v1_ChdHd3N0YThhZ0FyM1U3TThQbDgzN3FBaxIXR3dzdGE4YWdBcjNVN004UGw4MzdxQWs",
+                  "usage": {
+                    "total_tokens": 221,
+                    "total_input_tokens": 98,
+                    "input_tokens_by_modality": [
+                      {
+                        "modality": "text",
+                        "tokens": 98
+                      }
+                    ],
+                    "total_cached_tokens": 0,
+                    "total_output_tokens": 16,
+                    "total_tool_use_tokens": 0,
+                    "total_thought_tokens": 107,
+                    "initial_input_tokens": 98
+                  },
+                  "steps": [
+                    {
+                      "type": "thought",
+                      "id": null,
+                      "name": null,
+                      "hasSignature": true,
+                      "signatureLength": 704
+                    },
+                    {
+                      "type": "function_call",
+                      "id": "call_8693177698166373241",
+                      "name": "echo_check",
+                      "hasSignature": false,
+                      "signatureLength": 0,
+                      "arguments": {
+                        "token": "bad"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "round": 2,
+                  "startedAt": "2026-12-24T12:07:56.886Z",
+                  "firstTokenMs": null,
+                  "completionMs": 3960,
+                  "latencyMs": 3960,
+                  "retries": 0,
+                  "backoffMs": 0,
+                  "toolTimeMs": 0,
+                  "thinkingTokens": 27,
+                  "request": {
+                    "model": "gemini-3.5-flash-lite",
+                    "previous_interaction_id": "v1_ChdHd3N0YThhZ0FyM1U3TThQbDgzN3FBaxIXR3dzdGE4YWdBcjNVN004UGw4MzdxQWs",
+                    "input": [
+                      {
+                        "type": "function_result",
+                        "call_id": "call_8693177698166373241",
+                        "name": "echo_check",
+                        "result": "{\"ok\":false,\"error\":\"token must start with ok_\",\"code\":\"ERR_INVALID_TOKEN\",\"received\":\"bad\"}"
+                      }
+                    ],
+                    "tools": [
+                      {
+                        "type": "function",
+                        "name": "echo_check",
+                        "description": "Validate token and return verification data. Token must start with \"ok_\".",
+                        "parameters": {
+                          "type": "object",
+                          "properties": {
+                            "token": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "token"
+                          ]
+                        }
+                      }
+                    ],
+                    "generation_config": {
+                      "thinking_level": "low"
+                    }
+                  },
+                  "interactionId": "v1_ChdHd3N0YThhZ0FyM1U3TThQbDgzN3FBaxIXSFFzdGE0Mk9EOXlvMjhvUDM4aVptUU0",
+                  "usage": {
+                    "total_tokens": 307,
+                    "total_input_tokens": 260,
+                    "input_tokens_by_modality": [
+                      {
+                        "modality": "text",
+                        "tokens": 260
+                      }
+                    ],
+                    "total_cached_tokens": 0,
+                    "total_output_tokens": 20,
+                    "total_tool_use_tokens": 0,
+                    "total_thought_tokens": 27,
+                    "initial_input_tokens": 260
+                  },
+                  "steps": [
+                    {
+                      "type": "thought",
+                      "id": null,
+                      "name": null,
+                      "hasSignature": true,
+                      "signatureLength": 352
+                    },
+                    {
+                      "type": "function_call",
+                      "id": "call_9424753766540428414",
+                      "name": "echo_check",
+                      "hasSignature": false,
+                      "signatureLength": 0,
+                      "arguments": {
+                        "token": "ok_123"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "round": 3,
+                  "startedAt": "2026-12-24T12:08:00.846Z",
+                  "firstTokenMs": null,
+                  "completionMs": 2682,
+                  "latencyMs": 2682,
+                  "retries": 0,
+                  "backoffMs": 0,
+                  "toolTimeMs": 0,
+                  "thinkingTokens": 26,
+                  "request": {
+                    "model": "gemini-3.5-flash-lite",
+                    "previous_interaction_id": "v1_ChdHd3N0YThhZ0FyM1U3TThQbDgzN3FBaxIXSFFzdGE0Mk9EOXlvMjhvUDM4aVptUU0",
+                    "input": [
+                      {
+                        "type": "function_result",
+                        "call_id": "call_9424753766540428414",
+                        "name": "echo_check",
+                        "result": "{\"ok\":true,\"token\":\"ok_123\",\"secret\":\"ALPHA-77\",\"verified\":true}"
+                      }
+                    ],
+                    "generation_config": {
+                      "thinking_level": "low"
+                    }
+                  },
+                  "interactionId": "v1_ChdHd3N0YThhZ0FyM1U3TThQbDgzN3FBaxIXSVFzdGE4U3ZESWlBeHMwUDc1ZVhzQWc",
+                  "usage": {
+                    "total_tokens": 328,
+                    "total_input_tokens": 292,
+                    "input_tokens_by_modality": [
+                      {
+                        "modality": "text",
+                        "tokens": 292
+                      }
+                    ],
+                    "total_cached_tokens": 0,
+                    "total_output_tokens": 10,
+                    "total_tool_use_tokens": 0,
+                    "total_thought_tokens": 26,
+                    "initial_input_tokens": 292
+                  },
+                  "steps": [
+                    {
+                      "type": "thought",
+                      "id": null,
+                      "name": null,
+                      "hasSignature": true,
+                      "signatureLength": 384
+                    },
+                    {
+                      "type": "model_output",
+                      "id": null,
+                      "name": null,
+                      "hasSignature": false,
+                      "signatureLength": 0
+                    }
+                  ],
+                  "outputText": "The secret value is **ALPHA-77**."
+                }
+              ],
+              "hit429": false
+            },
+            {
+              "iteration": 2,
+              "passed": true,
+              "requestsSent": 3,
+              "latencyMs": 7629,
+              "reason": null,
+              "rawCalls": [
+                {
+                  "round": 1,
+                  "startedAt": "2026-12-24T12:08:03.528Z",
+                  "firstTokenMs": null,
+                  "completionMs": 2315,
+                  "latencyMs": 2315,
+                  "retries": 0,
+                  "backoffMs": 0,
+                  "toolTimeMs": 0,
+                  "thinkingTokens": 116,
+                  "request": {
+                    "model": "gemini-3.5-flash-lite",
+                    "input": "Call echo_check with token \"bad\". When the tool rejects it, you MUST fix the token to start with \"ok_\", retry echo_check, and after the retry succeeds return a final answer containing the secret value.",
+                    "tools": [
+                      {
+                        "type": "function",
+                        "name": "echo_check",
+                        "description": "Validate token and return verification data. Token must start with \"ok_\".",
+                        "parameters": {
+                          "type": "object",
+                          "properties": {
+                            "token": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "token"
+                          ]
+                        }
+                      }
+                    ],
+                    "generation_config": {
+                      "thinking_level": "low"
+                    }
+                  },
+                  "interactionId": "v1_ChdJd3N0YV9TX0pJV0x4TjhQa3I3dTZRcxIXSXdzdGFfU19KSVdMeE44UGtyN3U2UXM",
+                  "usage": {
+                    "total_tokens": 230,
+                    "total_input_tokens": 98,
+                    "input_tokens_by_modality": [
+                      {
+                        "modality": "text",
+                        "tokens": 98
+                      }
+                    ],
+                    "total_cached_tokens": 0,
+                    "total_output_tokens": 16,
+                    "total_tool_use_tokens": 0,
+                    "total_thought_tokens": 116,
+                    "initial_input_tokens": 98
+                  },
+                  "steps": [
+                    {
+                      "type": "thought",
+                      "id": null,
+                      "name": null,
+                      "hasSignature": true,
+                      "signatureLength": 784
+                    },
+                    {
+                      "type": "function_call",
+                      "id": "call_15787744589162465222",
+                      "name": "echo_check",
+                      "hasSignature": false,
+                      "signatureLength": 0,
+                      "arguments": {
+                        "token": "bad"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "round": 2,
+                  "startedAt": "2026-12-24T12:08:05.843Z",
+                  "firstTokenMs": null,
+                  "completionMs": 3003,
+                  "latencyMs": 3003,
+                  "retries": 0,
+                  "backoffMs": 0,
+                  "toolTimeMs": 0,
+                  "thinkingTokens": 28,
+                  "request": {
+                    "model": "gemini-3.5-flash-lite",
+                    "previous_interaction_id": "v1_ChdJd3N0YV9TX0pJV0x4TjhQa3I3dTZRcxIXSXdzdGFfU19KSVdMeE44UGtyN3U2UXM",
+                    "input": [
+                      {
+                        "type": "function_result",
+                        "call_id": "call_15787744589162465222",
+                        "name": "echo_check",
+                        "result": "{\"ok\":false,\"error\":\"token must start with ok_\",\"code\":\"ERR_INVALID_TOKEN\",\"received\":\"bad\"}"
+                      }
+                    ],
+                    "tools": [
+                      {
+                        "type": "function",
+                        "name": "echo_check",
+                        "description": "Validate token and return verification data. Token must start with \"ok_\".",
+                        "parameters": {
+                          "type": "object",
+                          "properties": {
+                            "token": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "token"
+                          ]
+                        }
+                      }
+                    ],
+                    "generation_config": {
+                      "thinking_level": "low"
+                    }
+                  },
+                  "interactionId": "v1_ChdJd3N0YV9TX0pJV0x4TjhQa3I3dTZRcxIXSmdzdGE4NmhETlNKa2RVUC1ycmJrUWM",
+                  "usage": {
+                    "total_tokens": 315,
+                    "total_input_tokens": 269,
+                    "input_tokens_by_modality": [
+                      {
+                        "modality": "text",
+                        "tokens": 269
+                      }
+                    ],
+                    "total_cached_tokens": 0,
+                    "total_output_tokens": 18,
+                    "total_tool_use_tokens": 0,
+                    "total_thought_tokens": 28,
+                    "initial_input_tokens": 269
+                  },
+                  "steps": [
+                    {
+                      "type": "thought",
+                      "id": null,
+                      "name": null,
+                      "hasSignature": true,
+                      "signatureLength": 360
+                    },
+                    {
+                      "type": "function_call",
+                      "id": "call_12955686256340149158",
+                      "name": "echo_check",
+                      "hasSignature": false,
+                      "signatureLength": 0,
+                      "arguments": {
+                        "token": "ok_token"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "round": 3,
+                  "startedAt": "2026-12-24T12:08:08.846Z",
+                  "firstTokenMs": null,
+                  "completionMs": 2311,
+                  "latencyMs": 2311,
+                  "retries": 0,
+                  "backoffMs": 0,
+                  "toolTimeMs": 0,
+                  "thinkingTokens": 23,
+                  "request": {
+                    "model": "gemini-3.5-flash-lite",
+                    "previous_interaction_id": "v1_ChdJd3N0YV9TX0pJV0x4TjhQa3I3dTZRcxIXSmdzdGE4NmhETlNKa2RVUC1ycmJrUWM",
+                    "input": [
+                      {
+                        "type": "function_result",
+                        "call_id": "call_12955686256340149158",
+                        "name": "echo_check",
+                        "result": "{\"ok\":true,\"token\":\"ok_token\",\"secret\":\"ALPHA-77\",\"verified\":true}"
+                      }
+                    ],
+                    "generation_config": {
+                      "thinking_level": "low"
+                    }
+                  },
+                  "interactionId": "v1_ChdJd3N0YV9TX0pJV0x4TjhQa3I3dTZRcxIXS1FzdGFfdnRES21xa2RVUC11eXN5UXc",
+                  "usage": {
+                    "total_tokens": 342,
+                    "total_input_tokens": 298,
+                    "input_tokens_by_modality": [
+                      {
+                        "modality": "text",
+                        "tokens": 298
+                      }
+                    ],
+                    "total_cached_tokens": 0,
+                    "total_output_tokens": 21,
+                    "total_tool_use_tokens": 0,
+                    "total_thought_tokens": 23,
+                    "initial_input_tokens": 298
+                  },
+                  "steps": [
+                    {
+                      "type": "thought",
+                      "id": null,
+                      "name": null,
+                      "hasSignature": true,
+                      "signatureLength": 356
+                    },
+                    {
+                      "type": "model_output",
+                      "id": null,
+                      "name": null,
+                      "hasSignature": false,
+                      "signatureLength": 0
+                    }
+                  ],
+                  "outputText": "The tool successfully verified the token after the fix, and the secret value is **ALPHA-77**."
+                }
+              ],
+              "hit429": false
+            },
+            {
+              "iteration": 3,
+              "passed": true,
+              "requestsSent": 3,
+              "latencyMs": 6924,
+              "reason": null,
+              "rawCalls": [
+                {
+                  "round": 1,
+                  "startedAt": "2026-12-24T12:08:11.157Z",
+                  "firstTokenMs": null,
+                  "completionMs": 2537,
+                  "latencyMs": 2537,
+                  "retries": 0,
+                  "backoffMs": 0,
+                  "toolTimeMs": 0,
+                  "thinkingTokens": 103,
+                  "request": {
+                    "model": "gemini-3.5-flash-lite",
+                    "input": "Call echo_check with token \"bad\". When the tool rejects it, you MUST fix the token to start with \"ok_\", retry echo_check, and after the retry succeeds return a final answer containing the secret value.",
+                    "tools": [
+                      {
+                        "type": "function",
+                        "name": "echo_check",
+                        "description": "Validate token and return verification data. Token must start with \"ok_\".",
+                        "parameters": {
+                          "type": "object",
+                          "properties": {
+                            "token": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "token"
+                          ]
+                        }
+                      }
+                    ],
+                    "generation_config": {
+                      "thinking_level": "low"
+                    }
+                  },
+                  "interactionId": "v1_ChdLd3N0YV91T0RzM3FrZFVQejdHeWlRMBIXS3dzdGFfdU9EczNxa2RVUHo3R3lpUTA",
+                  "usage": {
+                    "total_tokens": 217,
+                    "total_input_tokens": 98,
+                    "input_tokens_by_modality": [
+                      {
+                        "modality": "text",
+                        "tokens": 98
+                      }
+                    ],
+                    "total_cached_tokens": 0,
+                    "total_output_tokens": 16,
+                    "total_tool_use_tokens": 0,
+                    "total_thought_tokens": 103,
+                    "initial_input_tokens": 98
+                  },
+                  "steps": [
+                    {
+                      "type": "thought",
+                      "id": null,
+                      "name": null,
+                      "hasSignature": true,
+                      "signatureLength": 700
+                    },
+                    {
+                      "type": "function_call",
+                      "id": "call_3910407401706557463",
+                      "name": "echo_check",
+                      "hasSignature": false,
+                      "signatureLength": 0,
+                      "arguments": {
+                        "token": "bad"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "round": 2,
+                  "startedAt": "2026-12-24T12:08:13.694Z",
+                  "firstTokenMs": null,
+                  "completionMs": 1950,
+                  "latencyMs": 1950,
+                  "retries": 0,
+                  "backoffMs": 0,
+                  "toolTimeMs": 0,
+                  "thinkingTokens": 26,
+                  "request": {
+                    "model": "gemini-3.5-flash-lite",
+                    "previous_interaction_id": "v1_ChdLd3N0YV91T0RzM3FrZFVQejdHeWlRMBIXS3dzdGFfdU9EczNxa2RVUHo3R3lpUTA",
+                    "input": [
+                      {
+                        "type": "function_result",
+                        "call_id": "call_3910407401706557463",
+                        "name": "echo_check",
+                        "result": "{\"ok\":false,\"error\":\"token must start with ok_\",\"code\":\"ERR_INVALID_TOKEN\",\"received\":\"bad\"}"
+                      }
+                    ],
+                    "tools": [
+                      {
+                        "type": "function",
+                        "name": "echo_check",
+                        "description": "Validate token and return verification data. Token must start with \"ok_\".",
+                        "parameters": {
+                          "type": "object",
+                          "properties": {
+                            "token": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "token"
+                          ]
+                        }
+                      }
+                    ],
+                    "generation_config": {
+                      "thinking_level": "low"
+                    }
+                  },
+                  "interactionId": "v1_ChdLd3N0YV91T0RzM3FrZFVQejdHeWlRMBIXTGdzdGFfN3JBNGlHeE44UDFPS09pUXc",
+                  "usage": {
+                    "total_tokens": 300,
+                    "total_input_tokens": 256,
+                    "input_tokens_by_modality": [
+                      {
+                        "modality": "text",
+                        "tokens": 256
+                      }
+                    ],
+                    "total_cached_tokens": 0,
+                    "total_output_tokens": 18,
+                    "total_tool_use_tokens": 0,
+                    "total_thought_tokens": 26,
+                    "initial_input_tokens": 256
+                  },
+                  "steps": [
+                    {
+                      "type": "thought",
+                      "id": null,
+                      "name": null,
+                      "hasSignature": true,
+                      "signatureLength": 352
+                    },
+                    {
+                      "type": "function_call",
+                      "id": "call_8453718335695712604",
+                      "name": "echo_check",
+                      "hasSignature": false,
+                      "signatureLength": 0,
+                      "arguments": {
+                        "token": "ok_token"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "round": 3,
+                  "startedAt": "2026-12-24T12:08:15.644Z",
+                  "firstTokenMs": null,
+                  "completionMs": 2437,
+                  "latencyMs": 2437,
+                  "retries": 0,
+                  "backoffMs": 0,
+                  "toolTimeMs": 0,
+                  "thinkingTokens": 22,
+                  "request": {
+                    "model": "gemini-3.5-flash-lite",
+                    "previous_interaction_id": "v1_ChdLd3N0YV91T0RzM3FrZFVQejdHeWlRMBIXTGdzdGFfN3JBNGlHeE44UDFPS09pUXc",
+                    "input": [
+                      {
+                        "type": "function_result",
+                        "call_id": "call_8453718335695712604",
+                        "name": "echo_check",
+                        "result": "{\"ok\":true,\"token\":\"ok_token\",\"secret\":\"ALPHA-77\",\"verified\":true}"
+                      }
+                    ],
+                    "generation_config": {
+                      "thinking_level": "low"
+                    }
+                  },
+                  "interactionId": "v1_ChdLd3N0YV91T0RzM3FrZFVQejdHeWlRMBIWTUFzdGFfc29zdnZHelEtV2xKbVFEQQ",
+                  "usage": {
+                    "total_tokens": 329,
+                    "total_input_tokens": 283,
+                    "input_tokens_by_modality": [
+                      {
+                        "modality": "text",
+                        "tokens": 283
+                      }
+                    ],
+                    "total_cached_tokens": 0,
+                    "total_output_tokens": 24,
+                    "total_tool_use_tokens": 0,
+                    "total_thought_tokens": 22,
+                    "initial_input_tokens": 283
+                  },
+                  "steps": [
+                    {
+                      "type": "thought",
+                      "id": null,
+                      "name": null,
+                      "hasSignature": true,
+                      "signatureLength": 352
+                    },
+                    {
+                      "type": "model_output",
+                      "id": null,
+                      "name": null,
+                      "hasSignature": false,
+                      "signatureLength": 0
+                    }
+                  ],
+                  "outputText": "The `echo_check` tool successfully verified the corrected token and returned the secret value: **ALPHA-77**."
+                }
+              ],
+              "hit429": false
+            },
+            {
+              "iteration": 4,
+              "passed": true,
+              "requestsSent": 3,
+              "latencyMs": 10415,
+              "reason": null,
+              "rawCalls": [
+                {
+                  "round": 1,
+                  "startedAt": "2026-12-24T12:08:18.081Z",
+                  "firstTokenMs": null,
+                  "completionMs": 1743,
+                  "latencyMs": 1743,
+                  "retries": 0,
+                  "backoffMs": 0,
+                  "toolTimeMs": 0,
+                  "thinkingTokens": 116,
+                  "request": {
+                    "model": "gemini-3.5-flash-lite",
+                    "input": "Call echo_check with token \"bad\". When the tool rejects it, you MUST fix the token to start with \"ok_\", retry echo_check, and after the retry succeeds return a final answer containing the secret value.",
+                    "tools": [
+                      {
+                        "type": "function",
+                        "name": "echo_check",
+                        "description": "Validate token and return verification data. Token must start with \"ok_\".",
+                        "parameters": {
+                          "type": "object",
+                          "properties": {
+                            "token": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "token"
+                          ]
+                        }
+                      }
+                    ],
+                    "generation_config": {
+                      "thinking_level": "low"
+                    }
+                  },
+                  "interactionId": "v1_ChdNZ3N0YTZMVENNZnRrZFVQdWV1dGtBdxIXTWdzdGE2TFRDTWZ0a2RVUHVldXRrQXc",
+                  "usage": {
+                    "total_tokens": 230,
+                    "total_input_tokens": 98,
+                    "input_tokens_by_modality": [
+                      {
+                        "modality": "text",
+                        "tokens": 98
+                      }
+                    ],
+                    "total_cached_tokens": 0,
+                    "total_output_tokens": 16,
+                    "total_tool_use_tokens": 0,
+                    "total_thought_tokens": 116,
+                    "initial_input_tokens": 98
+                  },
+                  "steps": [
+                    {
+                      "type": "thought",
+                      "id": null,
+                      "name": null,
+                      "hasSignature": true,
+                      "signatureLength": 760
+                    },
+                    {
+                      "type": "function_call",
+                      "id": "call_16358034943036132303",
+                      "name": "echo_check",
+                      "hasSignature": false,
+                      "signatureLength": 0,
+                      "arguments": {
+                        "token": "bad"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "round": 2,
+                  "startedAt": "2026-12-24T12:08:19.824Z",
+                  "firstTokenMs": null,
+                  "completionMs": 5310,
+                  "latencyMs": 5310,
+                  "retries": 0,
+                  "backoffMs": 0,
+                  "toolTimeMs": 0,
+                  "thinkingTokens": 49,
+                  "request": {
+                    "model": "gemini-3.5-flash-lite",
+                    "previous_interaction_id": "v1_ChdNZ3N0YTZMVENNZnRrZFVQdWV1dGtBdxIXTWdzdGE2TFRDTWZ0a2RVUHVldXRrQXc",
+                    "input": [
+                      {
+                        "type": "function_result",
+                        "call_id": "call_16358034943036132303",
+                        "name": "echo_check",
+                        "result": "{\"ok\":false,\"error\":\"token must start with ok_\",\"code\":\"ERR_INVALID_TOKEN\",\"received\":\"bad\"}"
+                      }
+                    ],
+                    "tools": [
+                      {
+                        "type": "function",
+                        "name": "echo_check",
+                        "description": "Validate token and return verification data. Token must start with \"ok_\".",
+                        "parameters": {
+                          "type": "object",
+                          "properties": {
+                            "token": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "token"
+                          ]
+                        }
+                      }
+                    ],
+                    "generation_config": {
+                      "thinking_level": "low"
+                    }
+                  },
+                  "interactionId": "v1_ChdNZ3N0YTZMVENNZnRrZFVQdWV1dGtBdxIXTkFzdGE5MktESkM1a2RVUDV2REl5UXM",
+                  "usage": {
+                    "total_tokens": 338,
+                    "total_input_tokens": 269,
+                    "input_tokens_by_modality": [
+                      {
+                        "modality": "text",
+                        "tokens": 269
+                      }
+                    ],
+                    "total_cached_tokens": 0,
+                    "total_output_tokens": 20,
+                    "total_tool_use_tokens": 0,
+                    "total_thought_tokens": 49,
+                    "initial_input_tokens": 269
+                  },
+                  "steps": [
+                    {
+                      "type": "thought",
+                      "id": null,
+                      "name": null,
+                      "hasSignature": true,
+                      "signatureLength": 440
+                    },
+                    {
+                      "type": "function_call",
+                      "id": "call_9543317666447883192",
+                      "name": "echo_check",
+                      "hasSignature": false,
+                      "signatureLength": 0,
+                      "arguments": {
+                        "token": "ok_123"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "round": 3,
+                  "startedAt": "2026-12-24T12:08:25.134Z",
+                  "firstTokenMs": null,
+                  "completionMs": 3362,
+                  "latencyMs": 3362,
+                  "retries": 0,
+                  "backoffMs": 0,
+                  "toolTimeMs": 0,
+                  "thinkingTokens": 26,
+                  "request": {
+                    "model": "gemini-3.5-flash-lite",
+                    "previous_interaction_id": "v1_ChdNZ3N0YTZMVENNZnRrZFVQdWV1dGtBdxIXTkFzdGE5MktESkM1a2RVUDV2REl5UXM",
+                    "input": [
+                      {
+                        "type": "function_result",
+                        "call_id": "call_9543317666447883192",
+                        "name": "echo_check",
+                        "result": "{\"ok\":true,\"token\":\"ok_123\",\"secret\":\"ALPHA-77\",\"verified\":true}"
+                      }
+                    ],
+                    "generation_config": {
+                      "thinking_level": "low"
+                    }
+                  },
+                  "interactionId": "v1_ChdNZ3N0YTZMVENNZnRrZFVQdWV1dGtBdxIXT1FzdGE0Yk9MLTZLN004UG1OYWRpQWc",
+                  "usage": {
+                    "total_tokens": 373,
+                    "total_input_tokens": 323,
+                    "input_tokens_by_modality": [
+                      {
+                        "modality": "text",
+                        "tokens": 323
+                      }
+                    ],
+                    "total_cached_tokens": 0,
+                    "total_output_tokens": 24,
+                    "total_tool_use_tokens": 0,
+                    "total_thought_tokens": 26,
+                    "initial_input_tokens": 323
+                  },
+                  "steps": [
+                    {
+                      "type": "thought",
+                      "id": null,
+                      "name": null,
+                      "hasSignature": true,
+                      "signatureLength": 396
+                    },
+                    {
+                      "type": "model_output",
+                      "id": null,
+                      "name": null,
+                      "hasSignature": false,
+                      "signatureLength": 0
+                    }
+                  ],
+                  "outputText": "The `echo_check` tool successfully verified the corrected token and returned the secret value: **ALPHA-77**."
+                }
+              ],
+              "hit429": false
+            },
+            {
+              "iteration": 5,
+              "passed": true,
+              "requestsSent": 3,
+              "latencyMs": 7302,
+              "reason": null,
+              "rawCalls": [
+                {
+                  "round": 1,
+                  "startedAt": "2026-12-24T12:08:28.496Z",
+                  "firstTokenMs": null,
+                  "completionMs": 3208,
+                  "latencyMs": 3208,
+                  "retries": 0,
+                  "backoffMs": 0,
+                  "toolTimeMs": 0,
+                  "thinkingTokens": 104,
+                  "request": {
+                    "model": "gemini-3.5-flash-lite",
+                    "input": "Call echo_check with token \"bad\". When the tool rejects it, you MUST fix the token to start with \"ok_\", retry echo_check, and after the retry succeeds return a final answer containing the secret value.",
+                    "tools": [
+                      {
+                        "type": "function",
+                        "name": "echo_check",
+                        "description": "Validate token and return verification data. Token must start with \"ok_\".",
+                        "parameters": {
+                          "type": "object",
+                          "properties": {
+                            "token": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "token"
+                          ]
+                        }
+                      }
+                    ],
+                    "generation_config": {
+                      "thinking_level": "low"
+                    }
+                  },
+                  "interactionId": "v1_ChdQQXN0YTdlVklxZTZrZFVQcTZXQ29BcxIXUEFzdGE3ZVZJcWU2a2RVUHE2V0NvQXM",
+                  "usage": {
+                    "total_tokens": 218,
+                    "total_input_tokens": 98,
+                    "input_tokens_by_modality": [
+                      {
+                        "modality": "text",
+                        "tokens": 98
+                      }
+                    ],
+                    "total_cached_tokens": 0,
+                    "total_output_tokens": 16,
+                    "total_tool_use_tokens": 0,
+                    "total_thought_tokens": 104,
+                    "initial_input_tokens": 98
+                  },
+                  "steps": [
+                    {
+                      "type": "thought",
+                      "id": null,
+                      "name": null,
+                      "hasSignature": true,
+                      "signatureLength": 712
+                    },
+                    {
+                      "type": "function_call",
+                      "id": "call_15693381288226189053",
+                      "name": "echo_check",
+                      "hasSignature": false,
+                      "signatureLength": 0,
+                      "arguments": {
+                        "token": "bad"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "round": 2,
+                  "startedAt": "2026-12-24T12:08:31.704Z",
+                  "firstTokenMs": null,
+                  "completionMs": 1865,
+                  "latencyMs": 1865,
+                  "retries": 0,
+                  "backoffMs": 0,
+                  "toolTimeMs": 0,
+                  "thinkingTokens": 47,
+                  "request": {
+                    "model": "gemini-3.5-flash-lite",
+                    "previous_interaction_id": "v1_ChdQQXN0YTdlVklxZTZrZFVQcTZXQ29BcxIXUEFzdGE3ZVZJcWU2a2RVUHE2V0NvQXM",
+                    "input": [
+                      {
+                        "type": "function_result",
+                        "call_id": "call_15693381288226189053",
+                        "name": "echo_check",
+                        "result": "{\"ok\":false,\"error\":\"token must start with ok_\",\"code\":\"ERR_INVALID_TOKEN\",\"received\":\"bad\"}"
+                      }
+                    ],
+                    "tools": [
+                      {
+                        "type": "function",
+                        "name": "echo_check",
+                        "description": "Validate token and return verification data. Token must start with \"ok_\".",
+                        "parameters": {
+                          "type": "object",
+                          "properties": {
+                            "token": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "token"
+                          ]
+                        }
+                      }
+                    ],
+                    "generation_config": {
+                      "thinking_level": "low"
+                    }
+                  },
+                  "interactionId": "v1_ChdQQXN0YTdlVklxZTZrZFVQcTZXQ29BcxIXUUFzdGE0X1ZBNV9xa2RVUF9fV1kwUWc",
+                  "usage": {
+                    "total_tokens": 322,
+                    "total_input_tokens": 257,
+                    "input_tokens_by_modality": [
+                      {
+                        "modality": "text",
+                        "tokens": 257
+                      }
+                    ],
+                    "total_cached_tokens": 0,
+                    "total_output_tokens": 18,
+                    "total_tool_use_tokens": 0,
+                    "total_thought_tokens": 47,
+                    "initial_input_tokens": 257
+                  },
+                  "steps": [
+                    {
+                      "type": "thought",
+                      "id": null,
+                      "name": null,
+                      "hasSignature": true,
+                      "signatureLength": 436
+                    },
+                    {
+                      "type": "function_call",
+                      "id": "call_17762234245216882048",
+                      "name": "echo_check",
+                      "hasSignature": false,
+                      "signatureLength": 0,
+                      "arguments": {
+                        "token": "ok_secret"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "round": 3,
+                  "startedAt": "2026-12-24T12:08:33.569Z",
+                  "firstTokenMs": null,
+                  "completionMs": 2228,
+                  "latencyMs": 2228,
+                  "retries": 0,
+                  "backoffMs": 0,
+                  "toolTimeMs": 0,
+                  "thinkingTokens": 26,
+                  "request": {
+                    "model": "gemini-3.5-flash-lite",
+                    "previous_interaction_id": "v1_ChdQQXN0YTdlVklxZTZrZFVQcTZXQ29BcxIXUUFzdGE0X1ZBNV9xa2RVUF9fV1kwUWc",
+                    "input": [
+                      {
+                        "type": "function_result",
+                        "call_id": "call_17762234245216882048",
+                        "name": "echo_check",
+                        "result": "{\"ok\":true,\"token\":\"ok_secret\",\"secret\":\"ALPHA-77\",\"verified\":true}"
+                      }
+                    ],
+                    "generation_config": {
+                      "thinking_level": "low"
+                    }
+                  },
+                  "interactionId": "v1_ChdQQXN0YTdlVklxZTZrZFVQcTZXQ29BcxIWUVFzdGFfcnJPT3pVN004UDBPMjFXUQ",
+                  "usage": {
+                    "total_tokens": 341,
+                    "total_input_tokens": 305,
+                    "input_tokens_by_modality": [
+                      {
+                        "modality": "text",
+                        "tokens": 305
+                      }
+                    ],
+                    "total_cached_tokens": 0,
+                    "total_output_tokens": 10,
+                    "total_tool_use_tokens": 0,
+                    "total_thought_tokens": 26,
+                    "initial_input_tokens": 305
+                  },
+                  "steps": [
+                    {
+                      "type": "thought",
+                      "id": null,
+                      "name": null,
+                      "hasSignature": true,
+                      "signatureLength": 384
+                    },
+                    {
+                      "type": "model_output",
+                      "id": null,
+                      "name": null,
+                      "hasSignature": false,
+                      "signatureLength": 0
+                    }
+                  ],
+                  "outputText": "The secret value is **ALPHA-77**."
+                }
+              ],
+              "hit429": false
+            },
+            {
+              "iteration": 6,
+              "passed": true,
+              "requestsSent": 3,
+              "latencyMs": 18898,
+              "reason": null,
+              "rawCalls": [
+                {
+                  "round": 1,
+                  "startedAt": "2026-12-24T12:08:35.798Z",
+                  "firstTokenMs": null,
+                  "completionMs": 1940,
+                  "latencyMs": 1940,
+                  "retries": 0,
+                  "backoffMs": 0,
+                  "toolTimeMs": 0,
+                  "thinkingTokens": 107,
+                  "request": {
+                    "model": "gemini-3.5-flash-lite",
+                    "input": "Call echo_check with token \"bad\". When the tool rejects it, you MUST fix the token to start with \"ok_\", retry echo_check, and after the retry succeeds return a final answer containing the secret value.",
+                    "tools": [
+                      {
+                        "type": "function",
+                        "name": "echo_check",
+                        "description": "Validate token and return verification data. Token must start with \"ok_\".",
+                        "parameters": {
+                          "type": "object",
+                          "properties": {
+                            "token": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "token"
+                          ]
+                        }
+                      }
+                    ],
+                    "generation_config": {
+                      "thinking_level": "low"
+                    }
+                  },
+                  "interactionId": "v1_ChdRd3N0YThMR05KUzZrZFVQcGF2RWtRdxIXUXdzdGE4TEdOSlM2a2RVUHBhdkVrUXc",
+                  "usage": {
+                    "total_tokens": 221,
+                    "total_input_tokens": 98,
+                    "input_tokens_by_modality": [
+                      {
+                        "modality": "text",
+                        "tokens": 98
+                      }
+                    ],
+                    "total_cached_tokens": 0,
+                    "total_output_tokens": 16,
+                    "total_tool_use_tokens": 0,
+                    "total_thought_tokens": 107,
+                    "initial_input_tokens": 98
+                  },
+                  "steps": [
+                    {
+                      "type": "thought",
+                      "id": null,
+                      "name": null,
+                      "hasSignature": true,
+                      "signatureLength": 724
+                    },
+                    {
+                      "type": "function_call",
+                      "id": "call_14234875423898838225",
+                      "name": "echo_check",
+                      "hasSignature": false,
+                      "signatureLength": 0,
+                      "arguments": {
+                        "token": "bad"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "round": 2,
+                  "startedAt": "2026-12-24T12:08:37.738Z",
+                  "firstTokenMs": null,
+                  "completionMs": 11967,
+                  "latencyMs": 11967,
+                  "retries": 0,
+                  "backoffMs": 0,
+                  "toolTimeMs": 0,
+                  "thinkingTokens": 37,
+                  "request": {
+                    "model": "gemini-3.5-flash-lite",
+                    "previous_interaction_id": "v1_ChdRd3N0YThMR05KUzZrZFVQcGF2RWtRdxIXUXdzdGE4TEdOSlM2a2RVUHBhdkVrUXc",
+                    "input": [
+                      {
+                        "type": "function_result",
+                        "call_id": "call_14234875423898838225",
+                        "name": "echo_check",
+                        "result": "{\"ok\":false,\"error\":\"token must start with ok_\",\"code\":\"ERR_INVALID_TOKEN\",\"received\":\"bad\"}"
+                      }
+                    ],
+                    "tools": [
+                      {
+                        "type": "function",
+                        "name": "echo_check",
+                        "description": "Validate token and return verification data. Token must start with \"ok_\".",
+                        "parameters": {
+                          "type": "object",
+                          "properties": {
+                            "token": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "token"
+                          ]
+                        }
+                      }
+                    ],
+                    "generation_config": {
+                      "thinking_level": "low"
+                    }
+                  },
+                  "interactionId": "v1_ChdRd3N0YThMR05KUzZrZFVQcGF2RWtRdxIXVHdzdGE4MndLWVdrdmRJUGhmUGg0QUU",
+                  "usage": {
+                    "total_tokens": 315,
+                    "total_input_tokens": 260,
+                    "input_tokens_by_modality": [
+                      {
+                        "modality": "text",
+                        "tokens": 260
+                      }
+                    ],
+                    "total_cached_tokens": 0,
+                    "total_output_tokens": 18,
+                    "total_tool_use_tokens": 0,
+                    "total_thought_tokens": 37,
+                    "initial_input_tokens": 260
+                  },
+                  "steps": [
+                    {
+                      "type": "thought",
+                      "id": null,
+                      "name": null,
+                      "hasSignature": true,
+                      "signatureLength": 408
+                    },
+                    {
+                      "type": "function_call",
+                      "id": "call_748935732569237001",
+                      "name": "echo_check",
+                      "hasSignature": false,
+                      "signatureLength": 0,
+                      "arguments": {
+                        "token": "ok_secret"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "round": 3,
+                  "startedAt": "2026-12-24T12:08:49.705Z",
+                  "firstTokenMs": null,
+                  "completionMs": 4990,
+                  "latencyMs": 4990,
+                  "retries": 0,
+                  "backoffMs": 0,
+                  "toolTimeMs": 0,
+                  "thinkingTokens": 22,
+                  "request": {
+                    "model": "gemini-3.5-flash-lite",
+                    "previous_interaction_id": "v1_ChdRd3N0YThMR05KUzZrZFVQcGF2RWtRdxIXVHdzdGE4MndLWVdrdmRJUGhmUGg0QUU",
+                    "input": [
+                      {
+                        "type": "function_result",
+                        "call_id": "call_748935732569237001",
+                        "name": "echo_check",
+                        "result": "{\"ok\":true,\"token\":\"ok_secret\",\"secret\":\"ALPHA-77\",\"verified\":true}"
+                      }
+                    ],
+                    "generation_config": {
+                      "thinking_level": "low"
+                    }
+                  },
+                  "interactionId": "v1_ChdRd3N0YThMR05KUzZrZFVQcGF2RWtRdxIXVWdzdGFfWFlBOHZya2RVUDZldUhrQWM",
+                  "usage": {
+                    "total_tokens": 341,
+                    "total_input_tokens": 298,
+                    "input_tokens_by_modality": [
+                      {
+                        "modality": "text",
+                        "tokens": 298
+                      }
+                    ],
+                    "total_cached_tokens": 0,
+                    "total_output_tokens": 21,
+                    "total_tool_use_tokens": 0,
+                    "total_thought_tokens": 22,
+                    "initial_input_tokens": 298
+                  },
+                  "steps": [
+                    {
+                      "type": "thought",
+                      "id": null,
+                      "name": null,
+                      "hasSignature": true,
+                      "signatureLength": 356
+                    },
+                    {
+                      "type": "model_output",
+                      "id": null,
+                      "name": null,
+                      "hasSignature": false,
+                      "signatureLength": 0
+                    }
+                  ],
+                  "outputText": "The tool successfully verified the token after the correction, and the secret value is **ALPHA-77**."
+                }
+              ],
+              "hit429": false
+            },
+            {
+              "iteration": 7,
+              "passed": true,
+              "requestsSent": 3,
+              "latencyMs": 24151,
+              "reason": null,
+              "rawCalls": [
+                {
+                  "round": 1,
+                  "startedAt": "2026-12-24T12:08:54.696Z",
+                  "firstTokenMs": null,
+                  "completionMs": 1863,
+                  "latencyMs": 1863,
+                  "retries": 0,
+                  "backoffMs": 0,
+                  "toolTimeMs": 0,
+                  "thinkingTokens": 116,
+                  "request": {
+                    "model": "gemini-3.5-flash-lite",
+                    "input": "Call echo_check with token \"bad\". When the tool rejects it, you MUST fix the token to start with \"ok_\", retry echo_check, and after the retry succeeds return a final answer containing the secret value.",
+                    "tools": [
+                      {
+                        "type": "function",
+                        "name": "echo_check",
+                        "description": "Validate token and return verification data. Token must start with \"ok_\".",
+                        "parameters": {
+                          "type": "object",
+                          "properties": {
+                            "token": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "token"
+                          ]
+                        }
+                      }
+                    ],
+                    "generation_config": {
+                      "thinking_level": "low"
+                    }
+                  },
+                  "interactionId": "v1_ChdWZ3N0YTkzd0xvNi14TjhQb3IyQ3lBRRIXVmdzdGE5M3dMbzYteE44UG9yMkN5QUU",
+                  "usage": {
+                    "total_tokens": 230,
+                    "total_input_tokens": 98,
+                    "input_tokens_by_modality": [
+                      {
+                        "modality": "text",
+                        "tokens": 98
+                      }
+                    ],
+                    "total_cached_tokens": 0,
+                    "total_output_tokens": 16,
+                    "total_tool_use_tokens": 0,
+                    "total_thought_tokens": 116,
+                    "initial_input_tokens": 98
+                  },
+                  "steps": [
+                    {
+                      "type": "thought",
+                      "id": null,
+                      "name": null,
+                      "hasSignature": true,
+                      "signatureLength": 756
+                    },
+                    {
+                      "type": "function_call",
+                      "id": "call_11723881813939753834",
+                      "name": "echo_check",
+                      "hasSignature": false,
+                      "signatureLength": 0,
+                      "arguments": {
+                        "token": "bad"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "round": 2,
+                  "startedAt": "2026-12-24T12:08:56.559Z",
+                  "firstTokenMs": null,
+                  "completionMs": 5840,
+                  "latencyMs": 5840,
+                  "retries": 0,
+                  "backoffMs": 0,
+                  "toolTimeMs": 0,
+                  "thinkingTokens": 49,
+                  "request": {
+                    "model": "gemini-3.5-flash-lite",
+                    "previous_interaction_id": "v1_ChdWZ3N0YTkzd0xvNi14TjhQb3IyQ3lBRRIXVmdzdGE5M3dMbzYteE44UG9yMkN5QUU",
+                    "input": [
+                      {
+                        "type": "function_result",
+                        "call_id": "call_11723881813939753834",
+                        "name": "echo_check",
+                        "result": "{\"ok\":false,\"error\":\"token must start with ok_\",\"code\":\"ERR_INVALID_TOKEN\",\"received\":\"bad\"}"
+                      }
+                    ],
+                    "tools": [
+                      {
+                        "type": "function",
+                        "name": "echo_check",
+                        "description": "Validate token and return verification data. Token must start with \"ok_\".",
+                        "parameters": {
+                          "type": "object",
+                          "properties": {
+                            "token": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "token"
+                          ]
+                        }
+                      }
+                    ],
+                    "generation_config": {
+                      "thinking_level": "low"
+                    }
+                  },
+                  "interactionId": "v1_ChdWZ3N0YTkzd0xvNi14TjhQb3IyQ3lBRRIXV0FzdGE2UGVOLU9ka2RVUHdyQzRrQW8",
+                  "usage": {
+                    "total_tokens": 338,
+                    "total_input_tokens": 269,
+                    "input_tokens_by_modality": [
+                      {
+                        "modality": "text",
+                        "tokens": 269
+                      }
+                    ],
+                    "total_cached_tokens": 0,
+                    "total_output_tokens": 20,
+                    "total_tool_use_tokens": 0,
+                    "total_thought_tokens": 49,
+                    "initial_input_tokens": 269
+                  },
+                  "steps": [
+                    {
+                      "type": "thought",
+                      "id": null,
+                      "name": null,
+                      "hasSignature": true,
+                      "signatureLength": 440
+                    },
+                    {
+                      "type": "function_call",
+                      "id": "call_3251514722705275561",
+                      "name": "echo_check",
+                      "hasSignature": false,
+                      "signatureLength": 0,
+                      "arguments": {
+                        "token": "ok_123"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "round": 3,
+                  "startedAt": "2026-12-24T12:09:02.399Z",
+                  "firstTokenMs": null,
+                  "completionMs": 16448,
+                  "latencyMs": 16448,
+                  "retries": 0,
+                  "backoffMs": 0,
+                  "toolTimeMs": 0,
+                  "thinkingTokens": 26,
+                  "request": {
+                    "model": "gemini-3.5-flash-lite",
+                    "previous_interaction_id": "v1_ChdWZ3N0YTkzd0xvNi14TjhQb3IyQ3lBRRIXV0FzdGE2UGVOLU9ka2RVUHdyQzRrQW8",
+                    "input": [
+                      {
+                        "type": "function_result",
+                        "call_id": "call_3251514722705275561",
+                        "name": "echo_check",
+                        "result": "{\"ok\":true,\"token\":\"ok_123\",\"secret\":\"ALPHA-77\",\"verified\":true}"
+                      }
+                    ],
+                    "generation_config": {
+                      "thinking_level": "low"
+                    }
+                  },
+                  "interactionId": "v1_ChdWZ3N0YTkzd0xvNi14TjhQb3IyQ3lBRRIWYWdzdGEtZjVIUDJFMjhvUHdlbXBRUQ",
+                  "usage": {
+                    "total_tokens": 373,
+                    "total_input_tokens": 323,
+                    "input_tokens_by_modality": [
+                      {
+                        "modality": "text",
+                        "tokens": 323
+                      }
+                    ],
+                    "total_cached_tokens": 0,
+                    "total_output_tokens": 24,
+                    "total_tool_use_tokens": 0,
+                    "total_thought_tokens": 26,
+                    "initial_input_tokens": 323
+                  },
+                  "steps": [
+                    {
+                      "type": "thought",
+                      "id": null,
+                      "name": null,
+                      "hasSignature": true,
+                      "signatureLength": 396
+                    },
+                    {
+                      "type": "model_output",
+                      "id": null,
+                      "name": null,
+                      "hasSignature": false,
+                      "signatureLength": 0
+                    }
+                  ],
+                  "outputText": "The `echo_check` tool successfully verified the corrected token and returned the secret value: **ALPHA-77**."
+                }
+              ],
+              "hit429": false
+            },
+            {
+              "iteration": 8,
+              "passed": true,
+              "requestsSent": 3,
+              "latencyMs": 7106,
+              "reason": null,
+              "rawCalls": [
+                {
+                  "round": 1,
+                  "startedAt": "2026-12-24T12:09:18.847Z",
+                  "firstTokenMs": null,
+                  "completionMs": 2473,
+                  "latencyMs": 2473,
+                  "retries": 0,
+                  "backoffMs": 0,
+                  "toolTimeMs": 0,
+                  "thinkingTokens": 114,
+                  "request": {
+                    "model": "gemini-3.5-flash-lite",
+                    "input": "Call echo_check with token \"bad\". When the tool rejects it, you MUST fix the token to start with \"ok_\", retry echo_check, and after the retry succeeds return a final answer containing the secret value.",
+                    "tools": [
+                      {
+                        "type": "function",
+                        "name": "echo_check",
+                        "description": "Validate token and return verification data. Token must start with \"ok_\".",
+                        "parameters": {
+                          "type": "object",
+                          "properties": {
+                            "token": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "token"
+                          ]
+                        }
+                      }
+                    ],
+                    "generation_config": {
+                      "thinking_level": "low"
+                    }
+                  },
+                  "interactionId": "v1_ChdiZ3N0YTl1WU9Pbk12ZElQOHBDNC1RYxIXYmdzdGE5dVlPT25NdmRJUDhwQzQtUWM",
+                  "usage": {
+                    "total_tokens": 228,
+                    "total_input_tokens": 98,
+                    "input_tokens_by_modality": [
+                      {
+                        "modality": "text",
+                        "tokens": 98
+                      }
+                    ],
+                    "total_cached_tokens": 0,
+                    "total_output_tokens": 16,
+                    "total_tool_use_tokens": 0,
+                    "total_thought_tokens": 114,
+                    "initial_input_tokens": 98
+                  },
+                  "steps": [
+                    {
+                      "type": "thought",
+                      "id": null,
+                      "name": null,
+                      "hasSignature": true,
+                      "signatureLength": 748
+                    },
+                    {
+                      "type": "function_call",
+                      "id": "call_8800038114773350559",
+                      "name": "echo_check",
+                      "hasSignature": false,
+                      "signatureLength": 0,
+                      "arguments": {
+                        "token": "bad"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "round": 2,
+                  "startedAt": "2026-12-24T12:09:21.320Z",
+                  "firstTokenMs": null,
+                  "completionMs": 2136,
+                  "latencyMs": 2136,
+                  "retries": 0,
+                  "backoffMs": 0,
+                  "toolTimeMs": 0,
+                  "thinkingTokens": 39,
+                  "request": {
+                    "model": "gemini-3.5-flash-lite",
+                    "previous_interaction_id": "v1_ChdiZ3N0YTl1WU9Pbk12ZElQOHBDNC1RYxIXYmdzdGE5dVlPT25NdmRJUDhwQzQtUWM",
+                    "input": [
+                      {
+                        "type": "function_result",
+                        "call_id": "call_8800038114773350559",
+                        "name": "echo_check",
+                        "result": "{\"ok\":false,\"error\":\"token must start with ok_\",\"code\":\"ERR_INVALID_TOKEN\",\"received\":\"bad\"}"
+                      }
+                    ],
+                    "tools": [
+                      {
+                        "type": "function",
+                        "name": "echo_check",
+                        "description": "Validate token and return verification data. Token must start with \"ok_\".",
+                        "parameters": {
+                          "type": "object",
+                          "properties": {
+                            "token": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "token"
+                          ]
+                        }
+                      }
+                    ],
+                    "generation_config": {
+                      "thinking_level": "low"
+                    }
+                  },
+                  "interactionId": "v1_ChdiZ3N0YTl1WU9Pbk12ZElQOHBDNC1RYxIXY1FzdGE2cjJLc2ZfdmRJUDlyS2h3UWc",
+                  "usage": {
+                    "total_tokens": 323,
+                    "total_input_tokens": 267,
+                    "input_tokens_by_modality": [
+                      {
+                        "modality": "text",
+                        "tokens": 267
+                      }
+                    ],
+                    "total_cached_tokens": 0,
+                    "total_output_tokens": 17,
+                    "total_tool_use_tokens": 0,
+                    "total_thought_tokens": 39,
+                    "initial_input_tokens": 267
+                  },
+                  "steps": [
+                    {
+                      "type": "thought",
+                      "id": null,
+                      "name": null,
+                      "hasSignature": true,
+                      "signatureLength": 404
+                    },
+                    {
+                      "type": "function_call",
+                      "id": "call_3048041671697448263",
+                      "name": "echo_check",
+                      "hasSignature": false,
+                      "signatureLength": 0,
+                      "arguments": {
+                        "token": "ok_"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "round": 3,
+                  "startedAt": "2026-12-24T12:09:23.456Z",
+                  "firstTokenMs": null,
+                  "completionMs": 2497,
+                  "latencyMs": 2497,
+                  "retries": 0,
+                  "backoffMs": 0,
+                  "toolTimeMs": 0,
+                  "thinkingTokens": 26,
+                  "request": {
+                    "model": "gemini-3.5-flash-lite",
+                    "previous_interaction_id": "v1_ChdiZ3N0YTl1WU9Pbk12ZElQOHBDNC1RYxIXY1FzdGE2cjJLc2ZfdmRJUDlyS2h3UWc",
+                    "input": [
+                      {
+                        "type": "function_result",
+                        "call_id": "call_3048041671697448263",
+                        "name": "echo_check",
+                        "result": "{\"ok\":true,\"token\":\"ok_\",\"secret\":\"ALPHA-77\",\"verified\":true}"
+                      }
+                    ],
+                    "generation_config": {
+                      "thinking_level": "low"
+                    }
+                  },
+                  "interactionId": "v1_ChdiZ3N0YTl1WU9Pbk12ZElQOHBDNC1RYxIXY3dzdGFfejlNYWo4bnNFUDBhYlhrUTQ",
+                  "usage": {
+                    "total_tokens": 341,
+                    "total_input_tokens": 305,
+                    "input_tokens_by_modality": [
+                      {
+                        "modality": "text",
+                        "tokens": 305
+                      }
+                    ],
+                    "total_cached_tokens": 0,
+                    "total_output_tokens": 10,
+                    "total_tool_use_tokens": 0,
+                    "total_thought_tokens": 26,
+                    "initial_input_tokens": 305
+                  },
+                  "steps": [
+                    {
+                      "type": "thought",
+                      "id": null,
+                      "name": null,
+                      "hasSignature": true,
+                      "signatureLength": 392
+                    },
+                    {
+                      "type": "model_output",
+                      "id": null,
+                      "name": null,
+                      "hasSignature": false,
+                      "signatureLength": 0
+                    }
+                  ],
+                  "outputText": "The secret value is **ALPHA-77**."
+                }
+              ],
+              "hit429": false
+            },
+            {
+              "iteration": 9,
+              "passed": true,
+              "requestsSent": 3,
+              "latencyMs": 10330,
+              "reason": null,
+              "rawCalls": [
+                {
+                  "round": 1,
+                  "startedAt": "2026-12-24T12:09:25.953Z",
+                  "firstTokenMs": null,
+                  "completionMs": 2622,
+                  "latencyMs": 2622,
+                  "retries": 0,
+                  "backoffMs": 0,
+                  "toolTimeMs": 0,
+                  "thinkingTokens": 119,
+                  "request": {
+                    "model": "gemini-3.5-flash-lite",
+                    "input": "Call echo_check with token \"bad\". When the tool rejects it, you MUST fix the token to start with \"ok_\", retry echo_check, and after the retry succeeds return a final answer containing the secret value.",
+                    "tools": [
+                      {
+                        "type": "function",
+                        "name": "echo_check",
+                        "description": "Validate token and return verification data. Token must start with \"ok_\".",
+                        "parameters": {
+                          "type": "object",
+                          "properties": {
+                            "token": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "token"
+                          ]
+                        }
+                      }
+                    ],
+                    "generation_config": {
+                      "thinking_level": "low"
+                    }
+                  },
+                  "interactionId": "v1_ChdkZ3N0YV9pQkFlX05rZFVQM3ZibXdROBIXZGdzdGFfaUJBZV9Oa2RVUDN2Ym13UTg",
+                  "usage": {
+                    "total_tokens": 233,
+                    "total_input_tokens": 98,
+                    "input_tokens_by_modality": [
+                      {
+                        "modality": "text",
+                        "tokens": 98
+                      }
+                    ],
+                    "total_cached_tokens": 0,
+                    "total_output_tokens": 16,
+                    "total_tool_use_tokens": 0,
+                    "total_thought_tokens": 119,
+                    "initial_input_tokens": 98
+                  },
+                  "steps": [
+                    {
+                      "type": "thought",
+                      "id": null,
+                      "name": null,
+                      "hasSignature": true,
+                      "signatureLength": 764
+                    },
+                    {
+                      "type": "function_call",
+                      "id": "call_10496063641888747016",
+                      "name": "echo_check",
+                      "hasSignature": false,
+                      "signatureLength": 0,
+                      "arguments": {
+                        "token": "bad"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "round": 2,
+                  "startedAt": "2026-12-24T12:09:28.575Z",
+                  "firstTokenMs": null,
+                  "completionMs": 2547,
+                  "latencyMs": 2547,
+                  "retries": 0,
+                  "backoffMs": 0,
+                  "toolTimeMs": 0,
+                  "thinkingTokens": 44,
+                  "request": {
+                    "model": "gemini-3.5-flash-lite",
+                    "previous_interaction_id": "v1_ChdkZ3N0YV9pQkFlX05rZFVQM3ZibXdROBIXZGdzdGFfaUJBZV9Oa2RVUDN2Ym13UTg",
+                    "input": [
+                      {
+                        "type": "function_result",
+                        "call_id": "call_10496063641888747016",
+                        "name": "echo_check",
+                        "result": "{\"ok\":false,\"error\":\"token must start with ok_\",\"code\":\"ERR_INVALID_TOKEN\",\"received\":\"bad\"}"
+                      }
+                    ],
+                    "tools": [
+                      {
+                        "type": "function",
+                        "name": "echo_check",
+                        "description": "Validate token and return verification data. Token must start with \"ok_\".",
+                        "parameters": {
+                          "type": "object",
+                          "properties": {
+                            "token": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "token"
+                          ]
+                        }
+                      }
+                    ],
+                    "generation_config": {
+                      "thinking_level": "low"
+                    }
+                  },
+                  "interactionId": "v1_ChdkZ3N0YV9pQkFlX05rZFVQM3ZibXdROBIWZUFzdGFfUDBPTWJya2RVUDQ0MnZVUQ",
+                  "usage": {
+                    "total_tokens": 334,
+                    "total_input_tokens": 272,
+                    "input_tokens_by_modality": [
+                      {
+                        "modality": "text",
+                        "tokens": 272
+                      }
+                    ],
+                    "total_cached_tokens": 0,
+                    "total_output_tokens": 18,
+                    "total_tool_use_tokens": 0,
+                    "total_thought_tokens": 44,
+                    "initial_input_tokens": 272
+                  },
+                  "steps": [
+                    {
+                      "type": "thought",
+                      "id": null,
+                      "name": null,
+                      "hasSignature": true,
+                      "signatureLength": 416
+                    },
+                    {
+                      "type": "function_call",
+                      "id": "call_741927911488411167",
+                      "name": "echo_check",
+                      "hasSignature": false,
+                      "signatureLength": 0,
+                      "arguments": {
+                        "token": "ok_token"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "round": 3,
+                  "startedAt": "2026-12-24T12:09:31.122Z",
+                  "firstTokenMs": null,
+                  "completionMs": 5161,
+                  "latencyMs": 5161,
+                  "retries": 0,
+                  "backoffMs": 0,
+                  "toolTimeMs": 0,
+                  "thinkingTokens": 29,
+                  "request": {
+                    "model": "gemini-3.5-flash-lite",
+                    "previous_interaction_id": "v1_ChdkZ3N0YV9pQkFlX05rZFVQM3ZibXdROBIWZUFzdGFfUDBPTWJya2RVUDQ0MnZVUQ",
+                    "input": [
+                      {
+                        "type": "function_result",
+                        "call_id": "call_741927911488411167",
+                        "name": "echo_check",
+                        "result": "{\"ok\":true,\"token\":\"ok_token\",\"secret\":\"ALPHA-77\",\"verified\":true}"
+                      }
+                    ],
+                    "generation_config": {
+                      "thinking_level": "low"
+                    }
+                  },
+                  "interactionId": "v1_ChdkZ3N0YV9pQkFlX05rZFVQM3ZibXdROBIXZXdzdGE2LU5IdG5Oa2RVUDVZYkZvUWc",
+                  "usage": {
+                    "total_tokens": 365,
+                    "total_input_tokens": 317,
+                    "input_tokens_by_modality": [
+                      {
+                        "modality": "text",
+                        "tokens": 317
+                      }
+                    ],
+                    "total_cached_tokens": 0,
+                    "total_output_tokens": 19,
+                    "total_tool_use_tokens": 0,
+                    "total_thought_tokens": 29,
+                    "initial_input_tokens": 317
+                  },
+                  "steps": [
+                    {
+                      "type": "thought",
+                      "id": null,
+                      "name": null,
+                      "hasSignature": true,
+                      "signatureLength": 412
+                    },
+                    {
+                      "type": "model_output",
+                      "id": null,
+                      "name": null,
+                      "hasSignature": false,
+                      "signatureLength": 0
+                    }
+                  ],
+                  "outputText": "The tool successfully verified the corrected token and returned the secret value: **ALPHA-77**."
+                }
+              ],
+              "hit429": false
+            },
+            {
+              "iteration": 10,
+              "passed": true,
+              "requestsSent": 3,
+              "latencyMs": 8848,
+              "reason": null,
+              "rawCalls": [
+                {
+                  "round": 1,
+                  "startedAt": "2026-12-24T12:09:36.283Z",
+                  "firstTokenMs": null,
+                  "completionMs": 2207,
+                  "latencyMs": 2207,
+                  "retries": 0,
+                  "backoffMs": 0,
+                  "toolTimeMs": 0,
+                  "thinkingTokens": 134,
+                  "request": {
+                    "model": "gemini-3.5-flash-lite",
+                    "input": "Call echo_check with token \"bad\". When the tool rejects it, you MUST fix the token to start with \"ok_\", retry echo_check, and after the retry succeeds return a final answer containing the secret value.",
+                    "tools": [
+                      {
+                        "type": "function",
+                        "name": "echo_check",
+                        "description": "Validate token and return verification data. Token must start with \"ok_\".",
+                        "parameters": {
+                          "type": "object",
+                          "properties": {
+                            "token": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "token"
+                          ]
+                        }
+                      }
+                    ],
+                    "generation_config": {
+                      "thinking_level": "low"
+                    }
+                  },
+                  "interactionId": "v1_ChdnQXN0YTk3UEZmUGlrZFVQaHI2aHlRbxIXZ0FzdGE5N1BGZlBpa2RVUGhyNmh5UW8",
+                  "usage": {
+                    "total_tokens": 248,
+                    "total_input_tokens": 98,
+                    "input_tokens_by_modality": [
+                      {
+                        "modality": "text",
+                        "tokens": 98
+                      }
+                    ],
+                    "total_cached_tokens": 0,
+                    "total_output_tokens": 16,
+                    "total_tool_use_tokens": 0,
+                    "total_thought_tokens": 134,
+                    "initial_input_tokens": 98
+                  },
+                  "steps": [
+                    {
+                      "type": "thought",
+                      "id": null,
+                      "name": null,
+                      "hasSignature": true,
+                      "signatureLength": 800
+                    },
+                    {
+                      "type": "function_call",
+                      "id": "call_13308849835719689773",
+                      "name": "echo_check",
+                      "hasSignature": false,
+                      "signatureLength": 0,
+                      "arguments": {
+                        "token": "bad"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "round": 2,
+                  "startedAt": "2026-12-24T12:09:38.490Z",
+                  "firstTokenMs": null,
+                  "completionMs": 3917,
+                  "latencyMs": 3917,
+                  "retries": 0,
+                  "backoffMs": 0,
+                  "toolTimeMs": 0,
+                  "thinkingTokens": 46,
+                  "request": {
+                    "model": "gemini-3.5-flash-lite",
+                    "previous_interaction_id": "v1_ChdnQXN0YTk3UEZmUGlrZFVQaHI2aHlRbxIXZ0FzdGE5N1BGZlBpa2RVUGhyNmh5UW8",
+                    "input": [
+                      {
+                        "type": "function_result",
+                        "call_id": "call_13308849835719689773",
+                        "name": "echo_check",
+                        "result": "{\"ok\":false,\"error\":\"token must start with ok_\",\"code\":\"ERR_INVALID_TOKEN\",\"received\":\"bad\"}"
+                      }
+                    ],
+                    "tools": [
+                      {
+                        "type": "function",
+                        "name": "echo_check",
+                        "description": "Validate token and return verification data. Token must start with \"ok_\".",
+                        "parameters": {
+                          "type": "object",
+                          "properties": {
+                            "token": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "token"
+                          ]
+                        }
+                      }
+                    ],
+                    "generation_config": {
+                      "thinking_level": "low"
+                    }
+                  },
+                  "interactionId": "v1_ChdnQXN0YTk3UEZmUGlrZFVQaHI2aHlRbxIWZ3dzdGE5bEVxN09SMVEtOHJMS1JDUQ",
+                  "usage": {
+                    "total_tokens": 351,
+                    "total_input_tokens": 287,
+                    "input_tokens_by_modality": [
+                      {
+                        "modality": "text",
+                        "tokens": 287
+                      }
+                    ],
+                    "total_cached_tokens": 0,
+                    "total_output_tokens": 18,
+                    "total_tool_use_tokens": 0,
+                    "total_thought_tokens": 46,
+                    "initial_input_tokens": 287
+                  },
+                  "steps": [
+                    {
+                      "type": "thought",
+                      "id": null,
+                      "name": null,
+                      "hasSignature": true,
+                      "signatureLength": 460
+                    },
+                    {
+                      "type": "function_call",
+                      "id": "call_7758320565903323318",
+                      "name": "echo_check",
+                      "hasSignature": false,
+                      "signatureLength": 0,
+                      "arguments": {
+                        "token": "ok_token"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "round": 3,
+                  "startedAt": "2026-12-24T12:09:42.407Z",
+                  "firstTokenMs": null,
+                  "completionMs": 2724,
+                  "latencyMs": 2724,
+                  "retries": 0,
+                  "backoffMs": 0,
+                  "toolTimeMs": 0,
+                  "thinkingTokens": 0,
+                  "request": {
+                    "model": "gemini-3.5-flash-lite",
+                    "previous_interaction_id": "v1_ChdnQXN0YTk3UEZmUGlrZFVQaHI2aHlRbxIWZ3dzdGE5bEVxN09SMVEtOHJMS1JDUQ",
+                    "input": [
+                      {
+                        "type": "function_result",
+                        "call_id": "call_7758320565903323318",
+                        "name": "echo_check",
+                        "result": "{\"ok\":true,\"token\":\"ok_token\",\"secret\":\"ALPHA-77\",\"verified\":true}"
+                      }
+                    ],
+                    "generation_config": {
+                      "thinking_level": "low"
+                    }
+                  },
+                  "interactionId": "v1_ChdnQXN0YTk3UEZmUGlrZFVQaHI2aHlRbxIXaGdzdGE5U1dMYmlja2RVUG9KT2tpUTg",
+                  "usage": {
+                    "total_tokens": 344,
+                    "total_input_tokens": 334,
+                    "input_tokens_by_modality": [
+                      {
+                        "modality": "text",
+                        "tokens": 334
+                      }
+                    ],
+                    "total_cached_tokens": 0,
+                    "total_output_tokens": 10,
+                    "total_tool_use_tokens": 0,
+                    "total_thought_tokens": 0,
+                    "initial_input_tokens": 334
+                  },
+                  "steps": [
+                    {
+                      "type": "thought",
+                      "id": null,
+                      "name": null,
+                      "hasSignature": true,
+                      "signatureLength": 224
+                    },
+                    {
+                      "type": "model_output",
+                      "id": null,
+                      "name": null,
+                      "hasSignature": false,
+                      "signatureLength": 0
+                    }
+                  ],
+                  "outputText": "The secret value is **ALPHA-77**."
+                }
+              ],
+              "hit429": false
+            }
+          ]
+        }
+      }
+    }
+  }
+}

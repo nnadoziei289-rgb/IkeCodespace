@@ -4,6 +4,10 @@ export const DEFAULT_HELIUM_TIMEOUT_MS = 180_000;
 export const DEFAULT_FLASH_LITE_TIMEOUT_MS = 60_000;
 export const DEFAULT_MODEL_TIMEOUT_MS = 60_000;
 
+export const DEFAULT_HELIUM_IDLE_TIMEOUT_MS = 90_000;
+export const DEFAULT_FLASH_LITE_IDLE_TIMEOUT_MS = 30_000;
+export const DEFAULT_MODEL_IDLE_TIMEOUT_MS = 30_000;
+
 export interface RoundMetric {
   round: number;
   modelId: string;
@@ -17,6 +21,8 @@ export interface RoundMetric {
   toolTimeMs: number;
   thinkingTokens: number;
   timeoutMs: number;
+  idleTimeoutMs?: number;
+  timeoutKind?: 'idle' | 'total';
   timedOut: boolean;
 }
 
@@ -25,10 +31,13 @@ export class ModelTimeoutError extends Error {
   status = 408;
   isTimeout = true;
   timeoutMs: number;
-  constructor(modelId: string, timeoutMs: number) {
-    super(`Model "${modelId}" timed out after ${Math.round(timeoutMs / 1000)}s (${timeoutMs}ms).`);
+  timeoutKind: 'idle' | 'total';
+  constructor(modelId: string, timeoutMs: number, timeoutKind: 'idle' | 'total' = 'total') {
+    const label = timeoutKind === 'idle' ? 'idle timeout (no stream chunks)' : 'total cap';
+    super(`Model "${modelId}" hit ${label} after ${Math.round(timeoutMs / 1000)}s (${timeoutMs}ms).`);
     this.name = 'ModelTimeoutError';
     this.timeoutMs = timeoutMs;
+    this.timeoutKind = timeoutKind;
   }
 }
 
@@ -60,6 +69,26 @@ export function getModelTimeoutMs(modelId: string, overrideMs?: number): number 
     return envVal('FLASH_LITE_TIMEOUT_MS') ?? DEFAULT_FLASH_LITE_TIMEOUT_MS;
   }
   return envVal('MODEL_TIMEOUT_MS') ?? DEFAULT_MODEL_TIMEOUT_MS;
+}
+
+export function getModelIdleTimeoutMs(modelId: string, overrideMs?: number): number {
+  if (typeof overrideMs === 'number' && Number.isFinite(overrideMs) && overrideMs > 0) {
+    return Math.max(30, Math.min(600_000, Math.round(overrideMs)));
+  }
+  const lower = String(modelId ?? '').trim().toLowerCase();
+  const envVal = (key: string): number | undefined => {
+    const raw = process.env[key]?.trim();
+    if (!raw) return undefined;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed) : undefined;
+  };
+  if (lower.includes('helium')) {
+    return envVal('HELIUM_IDLE_TIMEOUT_MS') ?? DEFAULT_HELIUM_IDLE_TIMEOUT_MS;
+  }
+  if (lower.includes('flash-lite')) {
+    return envVal('FLASH_LITE_IDLE_TIMEOUT_MS') ?? DEFAULT_FLASH_LITE_IDLE_TIMEOUT_MS;
+  }
+  return envVal('MODEL_IDLE_TIMEOUT_MS') ?? DEFAULT_MODEL_IDLE_TIMEOUT_MS;
 }
 
 const WRITE_TOOL_NAMES = new Set(['write_project_file', 'delete_project_file', 'generate_pdf_report']);

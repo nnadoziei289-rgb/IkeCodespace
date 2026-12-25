@@ -343,6 +343,9 @@ async function testTimeoutsAndWriteOnceSafety(): Promise<void> {
   let diskWrites = 0;
 
   const firstWrite = await runWithWriteOnceGuard({
+    taskId: 'phase3-unit-write-once',
+    round: 1,
+    callId: 'call_write_1',
     name: 'write_project_file',
     args: { path: 'src/out.ts', content: 'export const x = 1;' },
     completedWriteSet,
@@ -361,6 +364,9 @@ async function testTimeoutsAndWriteOnceSafety(): Promise<void> {
 
   // Simulate timeout before round completion, then task resume retrying the exact same write
   const secondWrite = await runWithWriteOnceGuard({
+    taskId: 'phase3-unit-write-once',
+    round: 2,
+    callId: 'call_write_1_retry',
     name: 'write_project_file',
     args: { path: 'src/out.ts', content: 'export const x = 1;' },
     completedWriteSet,

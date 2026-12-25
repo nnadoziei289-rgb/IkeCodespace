@@ -19,6 +19,7 @@ import {
   type ThoughtSignatureRecord,
 } from './src/utils/thoughtSignatures.ts';
 import {
+  getModelIdleTimeoutMs,
   getModelTimeoutMs,
   isTimeoutError,
   ModelTimeoutError,
@@ -29,13 +30,20 @@ import {
   applyProviderTurnTransition,
   buildRoundMetricRecord,
   runWithWriteOnceGuard,
+  WriteOutcomeUnknownError,
   type ProviderTurnState,
 } from './src/utils/orchestratorState.ts';
+import { consumeGeminiInteractionStream } from './src/utils/geminiStream.ts';
+import { type UnknownWriteIntentRecord } from './src/utils/journalTypes.ts';
+import { DurableStoreError, TursoJournal } from './src/utils/tursoJournal.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = Number(process.env.PORT) || 3000;
+const NGINX_PORT = Number(process.env.NGINX_PORT) || 0;
+const RAW_PORT = Number(process.env.PORT) || 0;
+const DEFAULT_APP_PORT = Number(process.env.DEFAULT_APP_PORT) || 3000;
+const PORT = RAW_PORT && RAW_PORT !== NGINX_PORT ? RAW_PORT : DEFAULT_APP_PORT;
 const DEFAULT_MODEL_NAME = 'gemini-helium';
 const MODEL_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{1,100}$/;
 const ALLOWED_THINKING_LEVELS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh']);
@@ -809,6 +817,7 @@ loadModelState();
 type PersistedTaskStatus =
   | 'running'
   | 'waiting_for_provider'
+  | 'awaiting_confirmation'
   | 'recoverable'
   | 'completed'
   | 'failed';
@@ -816,6 +825,7 @@ type PersistedTaskStatus =
 interface CompletedToolCallRecord {
   key: string;
   callId: string;
+  actionId?: string;
   round: number;
   name: string;
   argsHash: string;
@@ -827,6 +837,7 @@ interface CompletedToolCallRecord {
 
 interface PendingToolCallItem {
   id: string;
+  actionId?: string;
   name: string;
   args: Record<string, unknown>;
 }
@@ -857,6 +868,7 @@ interface PersistedWorkspaceTask {
   needsStatelessGeminiRebuild?: boolean;
   roundMetrics?: RoundMetric[];
   completedWriteKeys?: string[];
+  pendingWriteConfirmations?: UnknownWriteIntentRecord[];
   combinedOutput: string;
   loadedSkills: string[];
   reviewRejectCount: number;
@@ -877,55 +889,99 @@ interface PersistedWorkspaceTask {
   updatedAt: string;
 }
 
-const TASKS_STORE_PATH = path.resolve(__dirname, '.data', 'tasks.json');
 const MAX_PERSISTED_TASKS = 50;
 const taskStore = new Map<string, PersistedWorkspaceTask>();
+const tursoJournal = new TursoJournal();
 
-function loadTasks(): void {
-  try {
-    if (!fs.existsSync(TASKS_STORE_PATH)) return;
-    const raw = JSON.parse(fs.readFileSync(TASKS_STORE_PATH, 'utf8')) as {
-      tasks?: PersistedWorkspaceTask[];
-    };
-    if (Array.isArray(raw.tasks)) {
-      for (const t of raw.tasks) {
-        if (t && typeof t === 'object' && typeof t.id === 'string') {
-          // Any task left in 'running' across a process restart becomes recoverable
-          const status: PersistedTaskStatus = t.status === 'running' ? 'recoverable' : t.status;
-          taskStore.set(t.id, {
-            ...t,
-            status,
-            stage: t.status === 'running' ? 'server_restarted_recoverable' : t.stage,
-            completedToolCalls: Array.isArray(t.completedToolCalls) ? t.completedToolCalls : [],
-            pendingToolCalls: Array.isArray(t.pendingToolCalls) ? t.pendingToolCalls : [],
-            modifiedFiles: Array.isArray(t.modifiedFiles) ? t.modifiedFiles : [],
-            createdArtifacts: Array.isArray(t.createdArtifacts) ? t.createdArtifacts : [],
-            loadedSkills: Array.isArray(t.loadedSkills) ? t.loadedSkills : [],
-            geminiHistory: Array.isArray(t.geminiHistory) ? t.geminiHistory : [],
-            needsStatelessGeminiRebuild: Boolean(t.needsStatelessGeminiRebuild),
-            roundMetrics: Array.isArray(t.roundMetrics) ? t.roundMetrics : [],
-            completedWriteKeys: Array.isArray(t.completedWriteKeys) ? t.completedWriteKeys : [],
-          });
-        }
-      }
+async function syncTaskStoreFromJournal(activeSnapshotIds?: Set<string>): Promise<void> {
+  const journalTaskIds = await tursoJournal.listDistinctTaskIds(MAX_PERSISTED_TASKS);
+  for (const tid of journalTaskIds) {
+    const rec = await tursoJournal.reconstructTaskFromJournal(tid);
+    if (rec.deleted || (activeSnapshotIds && !activeSnapshotIds.has(tid))) {
+      taskStore.delete(tid);
+      continue;
     }
-  } catch {
-    // Ignore corrupt task store
+    const snap = rec.snapshot as Partial<PersistedWorkspaceTask> | undefined;
+    const existing = taskStore.get(tid);
+    const base = existing ?? (snap && typeof snap.id === 'string' ? (snap as PersistedWorkspaceTask) : undefined);
+    if (!base) continue;
+
+    const unknownWrites = rec.writeRecovery.unknownWrites;
+    const mergedFiles = Array.isArray(snap?.fileSnapshotMap)
+      ? (snap!.fileSnapshotMap as ProjectFileEntry[])
+      : base.fileSnapshotMap;
+    const mergedModified = Array.from(
+      new Set([...(base.modifiedFiles ?? []), ...((Array.isArray(snap?.modifiedFiles) ? snap!.modifiedFiles : []) as string[])]),
+    );
+    const hasUnknownWrites = unknownWrites.length > 0;
+    const rawRecoveredStatus = (snap?.status as PersistedTaskStatus | undefined) ?? base.status;
+    const nextStatus: PersistedTaskStatus = hasUnknownWrites
+      ? 'awaiting_confirmation'
+      : rawRecoveredStatus === 'running' || base.status === 'running'
+        ? 'recoverable'
+        : rawRecoveredStatus;
+    const nextStage = hasUnknownWrites
+      ? 'outcome_unknown_confirmation_required'
+      : rawRecoveredStatus === 'running'
+        ? rec.latestStage || 'server_restarted_recoverable'
+        : rec.latestStage || base.stage;
+
+    const mappedPending: PendingToolCallItem[] = Array.isArray(rec.pendingActions)
+      ? rec.pendingActions.map((a) => ({
+          id: String(a.callId ?? a.id ?? ''),
+          actionId: typeof a.actionId === 'string' ? a.actionId : undefined,
+          name: String(a.toolName ?? a.name ?? ''),
+          args: (a.args && typeof a.args === 'object' ? a.args : {}) as Record<string, unknown>,
+        }))
+      : base.pendingToolCalls;
+
+    taskStore.set(tid, {
+      ...base,
+      ...(snap ?? {}),
+      status: nextStatus,
+      stage: nextStage,
+      currentRound: typeof rec.latestRound === 'number' ? Math.max(1, rec.latestRound) : base.currentRound,
+      pendingToolCalls: mappedPending,
+      fileSnapshotMap: mergedFiles,
+      modifiedFiles: mergedModified,
+      pendingWriteConfirmations: unknownWrites,
+      completedToolCalls: Array.isArray(base.completedToolCalls) ? base.completedToolCalls : [],
+      createdArtifacts: Array.isArray(base.createdArtifacts) ? base.createdArtifacts : [],
+      loadedSkills: Array.isArray(base.loadedSkills) ? base.loadedSkills : [],
+      geminiHistory: Array.isArray(snap?.geminiHistory) ? (snap!.geminiHistory as Array<Record<string, unknown>>) : base.geminiHistory ?? [],
+      needsStatelessGeminiRebuild: Boolean(snap?.needsStatelessGeminiRebuild ?? base.needsStatelessGeminiRebuild),
+      roundMetrics: Array.isArray(snap?.roundMetrics) ? (snap!.roundMetrics as RoundMetric[]) : base.roundMetrics ?? [],
+      completedWriteKeys: Array.from(rec.writeRecovery.unackedByWriteKey.keys()),
+    });
   }
 }
 
-function saveTasks(): void {
-  try {
-    fs.mkdirSync(path.dirname(TASKS_STORE_PATH), { recursive: true });
-    const sorted = Array.from(taskStore.values())
-      .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
-      .slice(0, MAX_PERSISTED_TASKS);
-    const tmpPath = `${TASKS_STORE_PATH}.tmp.${process.pid}`;
-    fs.writeFileSync(tmpPath, JSON.stringify({ updatedAt: new Date().toISOString(), tasks: sorted }, null, 2), 'utf8');
-    fs.renameSync(tmpPath, TASKS_STORE_PATH);
-  } catch {
-    // Non-fatal persistence error
+async function loadTasks(): Promise<void> {
+  // Strictly load snapshots and journal events from Turso (no local .data/ fallback).
+  const snapshots = await tursoJournal.loadTaskSnapshots(MAX_PERSISTED_TASKS);
+  const activeSnapshotIds = new Set<string>();
+  for (const raw of snapshots) {
+    const t = raw as Partial<PersistedWorkspaceTask>;
+    if (t && typeof t === 'object' && typeof t.id === 'string') {
+      activeSnapshotIds.add(t.id);
+      const status: PersistedTaskStatus = t.status === 'running' ? 'recoverable' : (t.status as PersistedTaskStatus);
+      taskStore.set(t.id, {
+        ...(t as PersistedWorkspaceTask),
+        status,
+        stage: t.status === 'running' ? 'server_restarted_recoverable' : String(t.stage ?? 'unknown'),
+        completedToolCalls: Array.isArray(t.completedToolCalls) ? t.completedToolCalls : [],
+        pendingToolCalls: Array.isArray(t.pendingToolCalls) ? t.pendingToolCalls : [],
+        modifiedFiles: Array.isArray(t.modifiedFiles) ? t.modifiedFiles : [],
+        createdArtifacts: Array.isArray(t.createdArtifacts) ? t.createdArtifacts : [],
+        loadedSkills: Array.isArray(t.loadedSkills) ? t.loadedSkills : [],
+        geminiHistory: Array.isArray(t.geminiHistory) ? t.geminiHistory : [],
+        needsStatelessGeminiRebuild: Boolean(t.needsStatelessGeminiRebuild),
+        roundMetrics: Array.isArray(t.roundMetrics) ? t.roundMetrics : [],
+        completedWriteKeys: Array.isArray(t.completedWriteKeys) ? t.completedWriteKeys : [],
+      });
+    }
   }
+  await syncTaskStoreFromJournal(activeSnapshotIds);
 }
 
 function serializeTaskSummary(task: PersistedWorkspaceTask) {
@@ -946,6 +1002,7 @@ function serializeTaskSummary(task: PersistedWorkspaceTask) {
     pendingToolCount: task.pendingToolCalls.length,
     thoughtSignatureCount: task.thoughtSignatures?.length ?? 0,
     completedWriteCount: task.completedWriteKeys?.length ?? 0,
+    pendingWriteConfirmations: task.pendingWriteConfirmations ?? [],
     needsStatelessGeminiRebuild: Boolean(task.needsStatelessGeminiRebuild),
     roundMetrics: task.roundMetrics ?? [],
     modifiedFiles: task.modifiedFiles,
@@ -962,18 +1019,18 @@ function stableStringify(val: unknown): string {
   return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableStringify(v)}`).join(',')}}`;
 }
 
-function buildToolIdempotencyKey(round: number, name: string, args: Record<string, unknown>): {
+function buildToolIdempotencyKey(_round: number, name: string, args: Record<string, unknown>): {
   key: string;
   argsHash: string;
 } {
   const argsHash = crypto.createHash('sha1').update(stableStringify(args)).digest('hex').slice(0, 16);
   return {
-    key: `r${round}:${name}:${argsHash}`,
+    key: `${name}:${argsHash}`,
     argsHash,
   };
 }
 
-loadTasks();
+// Initial Turso load runs asynchronously inside startServer() so /api/journal/status stays accessible.
 
 const MODEL_CAPABILITIES: ModelCapabilitySpec[] = [
   {
@@ -1567,158 +1624,7 @@ interface NormalizedInteractionResult {
   };
 }
 
-async function consumeGeminiInteractionStream(params: {
-  ai: GoogleGenAI;
-  payload: Record<string, unknown>;
-  modelId: string;
-  timeoutMs: number;
-  isClientClosed: () => boolean;
-}): Promise<{
-  interaction: Omit<NormalizedInteractionResult, 'modelUsed'>;
-  startedAt: string;
-  completedAt: string;
-  firstTokenMs: number | null;
-  completionMs: number;
-  thinkingTokens: number;
-}> {
-  const { ai, payload, modelId, timeoutMs, isClientClosed } = params;
-  const startedAt = new Date().toISOString();
-  const t0 = Date.now();
-  const controller = new AbortController();
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    controller.abort(new ModelTimeoutError(modelId, timeoutMs));
-  }, timeoutMs);
-
-  let firstTokenMs: number | null = null;
-  let completedInteraction: Record<string, unknown> | undefined;
-  let latestUsage: Record<string, unknown> | undefined;
-  let interactionId: string | undefined;
-  const stepsByIndex = new Map<number, Record<string, unknown>>();
-  const textByIndex = new Map<number, string>();
-  const argsJsonByIndex = new Map<number, string>();
-
-  try {
-    const stream = (await ai.interactions.create(
-      { ...payload, stream: true } as Parameters<typeof ai.interactions.create>[0],
-      {
-        timeout_ms: timeoutMs,
-        fetch_options: { signal: controller.signal },
-      },
-    )) as unknown as AsyncIterable<{
-      event_type?: string;
-      index?: number;
-      step?: Record<string, unknown>;
-      delta?: Record<string, unknown>;
-      metadata?: { total_usage?: Record<string, unknown> };
-      usage?: Record<string, unknown>;
-      interaction?: Record<string, unknown>;
-      error?: { message?: string; code?: string | number };
-    }>;
-
-    for await (const ev of stream) {
-      if (isClientClosed() || timedOut) {
-        if (timedOut) throw new ModelTimeoutError(modelId, timeoutMs);
-        throw new Error('Client disconnected.');
-      }
-
-      if (ev?.event_type === 'error') {
-        const err = new Error(ev.error?.message || 'Gemini interaction stream error');
-        if (ev.error?.code) (err as { code?: string | number }).code = ev.error.code;
-        throw err;
-      }
-
-      if (ev?.interaction?.id && typeof ev.interaction.id === 'string') {
-        interactionId = ev.interaction.id;
-      }
-      if (ev?.interaction?.usage && typeof ev.interaction.usage === 'object') {
-        latestUsage = ev.interaction.usage as Record<string, unknown>;
-      }
-      if (ev?.usage) {
-        latestUsage = ev.usage;
-      }
-      if (ev?.metadata?.total_usage) {
-        latestUsage = ev.metadata.total_usage;
-      }
-
-      if (ev?.event_type === 'interaction.completed' && ev.interaction) {
-        completedInteraction = ev.interaction;
-      } else if (ev?.event_type === 'step.start' && typeof ev.index === 'number' && ev.step) {
-        stepsByIndex.set(ev.index, { ...ev.step });
-      } else if (ev?.event_type === 'step.delta' && typeof ev.index === 'number' && ev.delta) {
-        const delta = ev.delta;
-        const dType = String(delta.type ?? '');
-        if (
-          firstTokenMs === null &&
-          (dType === 'text' || dType === 'thought_summary' || dType === 'arguments_delta' || dType === 'thought_signature')
-        ) {
-          firstTokenMs = Date.now() - t0;
-        }
-        const existing = stepsByIndex.get(ev.index) ?? { type: dType === 'text' ? 'model_output' : 'thought' };
-        if (dType === 'text' && typeof delta.text === 'string') {
-          textByIndex.set(ev.index, (textByIndex.get(ev.index) ?? '') + delta.text);
-          existing.type = 'model_output';
-          existing.content = [{ type: 'text', text: textByIndex.get(ev.index) }];
-        } else if (dType === 'thought_signature' && typeof delta.signature === 'string') {
-          existing.signature = delta.signature;
-        } else if (dType === 'arguments_delta' && typeof delta.arguments === 'string') {
-          const nextJson = (argsJsonByIndex.get(ev.index) ?? '') + delta.arguments;
-          argsJsonByIndex.set(ev.index, nextJson);
-          try {
-            existing.arguments = JSON.parse(nextJson);
-          } catch {
-            // wait for complete JSON chunk
-          }
-        }
-        stepsByIndex.set(ev.index, existing);
-      }
-    }
-
-    if (timedOut) {
-      throw new ModelTimeoutError(modelId, timeoutMs);
-    }
-
-    const completedAt = new Date().toISOString();
-    const completionMs = Date.now() - t0;
-    const completedSteps = Array.isArray(completedInteraction?.steps)
-      ? (completedInteraction.steps as Array<Record<string, unknown>>)
-      : Array.from(stepsByIndex.entries())
-          .sort(([a], [b]) => a - b)
-          .map(([, step]) => step);
-    const finalUsage = (completedInteraction?.usage ?? latestUsage) as
-      | {
-          total_input_tokens?: number;
-          total_output_tokens?: number;
-          total_thought_tokens?: number;
-          total_tokens?: number;
-        }
-      | undefined;
-
-    return {
-      interaction: {
-        id: (completedInteraction?.id as string | undefined) ?? interactionId,
-        output_text:
-          (completedInteraction?.output_text as string | undefined) ??
-          (Array.from(textByIndex.values()).join('') || undefined),
-        steps: completedSteps,
-        usage: finalUsage,
-      },
-      startedAt,
-      completedAt,
-      firstTokenMs,
-      completionMs,
-      thinkingTokens: Number(finalUsage?.total_thought_tokens ?? 0),
-    };
-  } catch (err) {
-    if (timedOut || isTimeoutError(err)) {
-      throw new ModelTimeoutError(modelId, timeoutMs);
-    }
-    throw err;
-  } finally {
-    clearTimeout(timer);
-  }
-}
+// consumeGeminiInteractionStream imported from ./src/utils/geminiStream.ts
 
 async function callOpenAiCompatChat(params: {
   provider: 'openrouter' | 'openai_compat';
@@ -1887,6 +1793,12 @@ async function callModelWithBackoffAndFallback(params: {
   round: number;
   label: string;
   isClientClosed: () => boolean;
+  onDebugRawRound?: (data: {
+    round: number;
+    candidateId: string;
+    payload: Record<string, unknown>;
+    rawEvents: Array<Record<string, unknown>>;
+  }) => void;
 }): Promise<NormalizedInteractionResult> {
   const {
     ai,
@@ -1907,6 +1819,7 @@ async function callModelWithBackoffAndFallback(params: {
     round,
     label,
     isClientClosed,
+    onDebugRawRound,
   } = params;
 
   let lastError: unknown;
@@ -1999,12 +1912,22 @@ async function callModelWithBackoffAndFallback(params: {
           let thinkingTokens = 0;
 
           if (engineMode === 'model') {
+            const rawEvents: Array<Record<string, unknown>> = [];
+            const idleTimeoutMs = getModelIdleTimeoutMs(candidateId);
             const streamed = await consumeGeminiInteractionStream({
               ai,
               payload,
               modelId: candidateId,
               timeoutMs,
+              idleTimeoutMs,
               isClientClosed,
+              onRawEvent: onDebugRawRound ? (ev) => rawEvents.push(ev) : undefined,
+            });
+            onDebugRawRound?.({
+              round,
+              candidateId,
+              payload,
+              rawEvents,
             });
             result = streamed.interaction;
             startedAt = streamed.startedAt;
@@ -2108,8 +2031,10 @@ async function callModelWithBackoffAndFallback(params: {
 
         // Never blindly retry a timed-out call; let caller persist/recover without repeating writes
         if (isTimeoutError(err)) {
+          const kindLabel = err instanceof ModelTimeoutError ? err.timeoutKind : 'total';
+          const limitMs = err instanceof ModelTimeoutError ? err.timeoutMs : timeoutMs;
           sendSse(res, 'status', {
-            phase: `${candidateId} timed out after ${Math.round(timeoutMs / 1000)}s; stopping attempt cleanly.`,
+            phase: `${candidateId} hit ${kindLabel} timeout after ${Math.round(limitMs / 1000)}s; stopping attempt cleanly.`,
             round,
           });
           break;
@@ -3370,13 +3295,29 @@ function sendSse(res: Response, event: string, data: unknown): void {
   res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 }
 
-function formatApiError(err: unknown): { status: number; message: string; retryAfterSec?: number } {
+function formatApiError(err: unknown): { status: number; message: string; retryAfterSec?: number; code?: string } {
   const rawMessage = err instanceof Error ? err.message : String(err);
   const retryAfterMs = parseRetryDelayFromError(err);
   const retryAfterSec = typeof retryAfterMs === 'number' && retryAfterMs > 0 ? Math.ceil(retryAfterMs / 1000) : undefined;
   const statusCandidate =
     (err as { status?: number; statusCode?: number } | null)?.status ??
     (err as { status?: number; statusCode?: number } | null)?.statusCode;
+
+  if (err instanceof DurableStoreError) {
+    return {
+      status: 503,
+      code: err.code,
+      message: rawMessage,
+    };
+  }
+
+  if (err instanceof WriteOutcomeUnknownError) {
+    return {
+      status: 409,
+      code: 'WRITE_OUTCOME_UNKNOWN',
+      message: rawMessage,
+    };
+  }
 
   if (err instanceof ModelTimeoutError || isTimeoutError(err)) {
     return {
@@ -4077,11 +4018,58 @@ app.get('/api/tasks/:id', (req: Request, res: Response) => {
   });
 });
 
-app.delete('/api/tasks/:id', (req: Request, res: Response) => {
-  const id = String(req.params.id ?? '').trim();
-  const existed = taskStore.delete(id);
-  if (existed) saveTasks();
-  res.json({ ok: existed });
+app.delete('/api/tasks/:id', async (req: Request, res: Response) => {
+  try {
+    const id = String(req.params.id ?? '').trim();
+    const deletedInDb = await tursoJournal.deleteTaskSnapshot(id);
+    const deletedInMem = taskStore.delete(id);
+    if (deletedInDb || deletedInMem) {
+      await tursoJournal.appendEvent({
+        taskId: id,
+        eventType: 'task_deleted',
+        stage: 'deleted',
+        payload: { deletedInDb, deletedInMem },
+      });
+    }
+    res.json({ ok: deletedInDb || deletedInMem });
+  } catch (err) {
+    const formatted = formatApiError(err);
+    res.status(formatted.status).json({ error: formatted.message, code: formatted.code });
+  }
+});
+
+app.get('/api/journal/status', async (_req: Request, res: Response) => {
+  try {
+    res.json(await tursoJournal.getStatus());
+  } catch (err) {
+    const formatted = formatApiError(err);
+    res.status(formatted.status).json({ error: formatted.message, code: formatted.code });
+  }
+});
+
+app.get('/api/tasks/:id/journal', async (req: Request, res: Response) => {
+  try {
+    const id = String(req.params.id ?? '').trim();
+    const reconstructed = await tursoJournal.reconstructTaskFromJournal(id);
+    const events = await tursoJournal.getTaskEvents(id);
+    if (events.length === 0) {
+      res.status(404).json({ error: 'No journal entries found for task.' });
+      return;
+    }
+    res.json({
+      taskId: id,
+      eventCount: events.length,
+      latestStage: reconstructed.latestStage ?? null,
+      latestRound: reconstructed.latestRound ?? null,
+      unknownWrites: reconstructed.writeRecovery.unknownWrites,
+      pendingActions: reconstructed.pendingActions ?? [],
+      agentHandoffs: reconstructed.agentHandoffs,
+      events,
+    });
+  } catch (err) {
+    const formatted = formatApiError(err);
+    res.status(formatted.status).json({ error: formatted.message, code: formatted.code });
+  }
 });
 
 app.post('/api/sync/create', (req: Request, res: Response) => {
@@ -4270,11 +4258,42 @@ app.post('/api/pdf/generate', async (req: Request, res: Response) => {
 });
 
 app.post('/api/agent/stream', async (req: Request, res: Response) => {
+  // Refuse durable task/journal execution when Turso is unconfigured or unreachable (no silent fallback).
+  try {
+    await tursoJournal.ensureReady();
+  } catch (err) {
+    const formatted = formatApiError(err);
+    res.status(formatted.status).json({
+      error: formatted.message,
+      code: formatted.code ?? 'DURABLE_STORE_ERROR',
+    });
+    return;
+  }
+
   const resumeTaskId =
     typeof req.body?.resumeTaskId === 'string' && req.body.resumeTaskId.trim()
       ? req.body.resumeTaskId.trim()
       : undefined;
-  const resumedTask = resumeTaskId ? taskStore.get(resumeTaskId) : undefined;
+  let resumedTask = resumeTaskId ? taskStore.get(resumeTaskId) : undefined;
+  if (resumeTaskId && !resumedTask) {
+    try {
+      const snaps = await tursoJournal.loadTaskSnapshots(MAX_PERSISTED_TASKS);
+      const activeIds = new Set<string>(
+        snaps
+          .map((s) => (s && typeof s.id === 'string' ? s.id : ''))
+          .filter(Boolean),
+      );
+      await syncTaskStoreFromJournal(activeIds);
+      resumedTask = taskStore.get(resumeTaskId);
+    } catch (err) {
+      const formatted = formatApiError(err);
+      res.status(formatted.status).json({
+        error: formatted.message,
+        code: formatted.code ?? 'DURABLE_STORE_ERROR',
+      });
+      return;
+    }
+  }
   if (resumeTaskId && !resumedTask) {
     res.status(404).json({ error: `Task "${resumeTaskId}" not found.` });
     return;
@@ -4637,11 +4656,18 @@ app.post('/api/agent/stream', async (req: Request, res: Response) => {
     updatedAt: nowIso,
   };
 
-  const syncAndSaveTask = (
+  const confirmWriteResolutions: Record<string, string> =
+    req.body?.confirmWriteResolutions && typeof req.body.confirmWriteResolutions === 'object'
+      ? (req.body.confirmWriteResolutions as Record<string, string>)
+      : {};
+
+  const syncAndSaveTask = async (
     status: PersistedTaskStatus,
     stage: string,
     extra?: { waitUntil?: string; retryAfterSec?: number; errorMessage?: string; lastSuccessfulResult?: string },
-  ) => {
+  ): Promise<void> => {
+    const prevStage = taskRecord.stage;
+    const recovery = await tursoJournal.getWriteRecoveryState(taskRecord.id);
     taskRecord.status = status;
     taskRecord.stage = stage;
     taskRecord.modelUsed = lastModelUsed;
@@ -4649,7 +4675,8 @@ app.post('/api/agent/stream', async (req: Request, res: Response) => {
     taskRecord.geminiHistory = providerState.geminiHistory;
     taskRecord.needsStatelessGeminiRebuild = providerState.needsStatelessGeminiRebuild;
     taskRecord.roundMetrics = roundMetrics;
-    taskRecord.completedWriteKeys = Array.from(completedWriteSet);
+    taskRecord.completedWriteKeys = Array.from(recovery.unackedByWriteKey.keys());
+    taskRecord.pendingWriteConfirmations = recovery.unknownWrites;
     taskRecord.combinedOutput = combinedOutput;
     taskRecord.loadedSkills = Array.from(loadedSkillNames);
     taskRecord.reviewRejectCount = reviewRejectCount;
@@ -4666,7 +4693,34 @@ app.post('/api/agent/stream', async (req: Request, res: Response) => {
     }
     taskRecord.updatedAt = new Date().toISOString();
     taskStore.set(taskRecord.id, taskRecord);
-    saveTasks();
+    await tursoJournal.upsertTaskSnapshot(taskRecord as unknown as {
+      id: string;
+      status: string;
+      stage: string;
+      updatedAt: string;
+      [key: string]: unknown;
+    });
+
+    if (prevStage !== stage || status !== 'running') {
+      await tursoJournal.appendEvent({
+        taskId: taskRecord.id,
+        eventType: 'stage_changed',
+        stage,
+        round: taskRecord.currentRound,
+        modelId: lastModelUsed,
+        provider: getModelProvider(lastModelUsed),
+        payload: { status, stage, errorMessage: extra?.errorMessage },
+      });
+    }
+    await tursoJournal.appendEvent({
+      taskId: taskRecord.id,
+      eventType: 'context_snapshot',
+      stage,
+      round: taskRecord.currentRound,
+      modelId: lastModelUsed,
+      provider: getModelProvider(lastModelUsed),
+      payload: { task: taskRecord },
+    });
   };
 
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
@@ -4685,7 +4739,97 @@ app.post('/api/agent/stream', async (req: Request, res: Response) => {
     sendSse(res, 'task_state', serializeTaskSummary(taskRecord));
   };
 
-  syncAndSaveTask('running', resumedTask ? `resuming_round_${taskRecord.currentRound}` : 'starting');
+  await tursoJournal.appendEvent({
+    taskId: taskRecord.id,
+    eventType: resumedTask ? 'task_resumed' : 'task_created',
+    stage: resumedTask ? `resuming_round_${taskRecord.currentRound}` : 'starting',
+    round: taskRecord.currentRound,
+    modelId: requestedId,
+    provider: getModelProvider(requestedId),
+    payload: {
+      prompt: taskRecord.prompt,
+      requestedModel: requestedId,
+      resumedFromStage: resumedTask?.stage,
+      fileCount: fileMap.size,
+      confirmWriteResolutions,
+    },
+  });
+
+  // Resolve user confirmations for any unknown write intents before resuming; refuse auto-retry if unresolved!
+  if (resumedTask) {
+    const recoveryBefore = await tursoJournal.getWriteRecoveryState(taskRecord.id);
+    for (const unknown of recoveryBefore.unknownWrites) {
+      const choice =
+        confirmWriteResolutions[unknown.actionId] ??
+        (unknown.callId ? confirmWriteResolutions[unknown.callId] : undefined) ??
+        confirmWriteResolutions[unknown.writeKey];
+      if (choice === 'skip' || choice === 'retry') {
+        await tursoJournal.appendEvent({
+          taskId: taskRecord.id,
+          eventType: 'outcome_unknown_resolved',
+          round: unknown.round,
+          callId: unknown.callId,
+          actionId: unknown.actionId,
+          toolName: unknown.toolName,
+          payload: {
+            resolution: choice,
+            writeKey: unknown.writeKey,
+            path: unknown.path,
+          },
+        });
+        if (choice === 'retry') {
+          // Assign a fresh actionId on matching pendingToolCall so retry executes cleanly
+          for (const ptc of taskRecord.pendingToolCalls) {
+            if (ptc.actionId === unknown.actionId || ptc.id === unknown.callId) {
+              ptc.actionId = `act-${ptc.id}-retry-${Date.now()}`;
+            }
+          }
+        }
+      }
+    }
+
+    const recoveryAfter = await tursoJournal.getWriteRecoveryState(taskRecord.id);
+    if (recoveryAfter.unknownWrites.length > 0) {
+      const firstUnknown = recoveryAfter.unknownWrites[0];
+      const msg = new WriteOutcomeUnknownError(firstUnknown).message;
+      await tursoJournal.appendEvent({
+        taskId: taskRecord.id,
+        eventType: 'outcome_unknown_paused',
+        stage: 'outcome_unknown_confirmation_required',
+        round: taskRecord.currentRound,
+        callId: firstUnknown.callId,
+        actionId: firstUnknown.actionId,
+        toolName: firstUnknown.toolName,
+        payload: {
+          unknownWrites: recoveryAfter.unknownWrites,
+          message: msg,
+        },
+      });
+      await syncAndSaveTask('awaiting_confirmation', 'outcome_unknown_confirmation_required', {
+        errorMessage: msg,
+        lastSuccessfulResult: combinedOutput || undefined,
+      });
+      emitTaskState();
+      sendSse(res, 'confirmation_required', {
+        taskId: taskRecord.id,
+        status: 'awaiting_confirmation',
+        unknownWrites: recoveryAfter.unknownWrites,
+        message: msg,
+      });
+      sendSse(res, 'error', {
+        taskId: taskRecord.id,
+        taskStatus: 'awaiting_confirmation',
+        status: 409,
+        code: 'WRITE_OUTCOME_UNKNOWN',
+        unknownWrites: recoveryAfter.unknownWrites,
+        message: msg,
+      });
+      res.end();
+      return;
+    }
+  }
+
+  await syncAndSaveTask('running', resumedTask ? `resuming_round_${taskRecord.currentRound}` : 'starting');
   emitTaskState();
 
   const totalUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
@@ -4695,7 +4839,8 @@ app.post('/api/agent/stream', async (req: Request, res: Response) => {
     call: PendingToolCallItem,
   ): Promise<Record<string, unknown>> => {
     const { key, argsHash } = buildToolIdempotencyKey(round, call.name, call.args);
-    const existing = completedMap.get(key) ?? completedMap.get(call.id);
+    const actionId = call.actionId?.trim() || `act-${call.id}`;
+    const existing = completedMap.get(call.id) ?? completedMap.get(actionId);
     if (existing) {
       sendSse(res, 'step', {
         id: `idemp-${call.id}-${Date.now()}`,
@@ -4786,6 +4931,24 @@ app.post('/api/agent/stream', async (req: Request, res: Response) => {
           phase: `Running ${subAgent.name} (isolated)...`,
           round,
         });
+        await tursoJournal.appendEvent({
+          taskId: taskRecord.id,
+          eventType: 'agent_handoff',
+          stage: `handoff_start_${targetSlug}`,
+          round,
+          callId: call.id,
+          actionId,
+          toolName: call.name,
+          modelId: subAgent.modelId ?? requestedId,
+          provider: getModelProvider(subAgent.modelId ?? requestedId),
+          payload: {
+            direction: 'orchestrator_to_subagent',
+            subAgentSlug: targetSlug,
+            subAgentName: subAgent.name,
+            task: taskText,
+            context: isolatedContext,
+          },
+        });
         const subRes = await runSubAgent({
           ai,
           subAgent,
@@ -4802,6 +4965,27 @@ app.post('/api/agent/stream', async (req: Request, res: Response) => {
           isClientClosed: () => clientClosed,
           parentRound: round,
           timeoutOverrideMs: requestedTimeoutMs,
+        });
+        await tursoJournal.appendEvent({
+          taskId: taskRecord.id,
+          eventType: 'agent_handoff',
+          stage: `handoff_done_${targetSlug}`,
+          round,
+          callId: call.id,
+          actionId,
+          toolName: call.name,
+          modelId: subRes.model,
+          provider: getModelProvider(subRes.model),
+          payload: {
+            direction: 'subagent_to_orchestrator',
+            subAgentSlug: targetSlug,
+            subAgentName: subAgent.name,
+            ok: subRes.ok,
+            summary: subRes.summary,
+            modifiedFiles: subRes.modifiedFiles,
+            durationMs: subRes.durationMs,
+            error: subRes.error,
+          },
         });
         totalUsage.inputTokens += subRes.usage.inputTokens;
         totalUsage.outputTokens += subRes.usage.outputTokens;
@@ -4885,6 +5069,25 @@ app.post('/api/agent/stream', async (req: Request, res: Response) => {
             targetSlug === 'reviewer'
               ? `Diff snapshot (blind review; coder thought process removed):\n\n${buildBlindDiffSummary(initialFileSnapshot, fileMap)}`
               : rawContextText;
+          await tursoJournal.appendEvent({
+            taskId: taskRecord.id,
+            eventType: 'agent_handoff',
+            stage: `handoff_start_${targetSlug}`,
+            round,
+            callId: call.id,
+            actionId,
+            toolName: call.name,
+            modelId: subAgent.modelId ?? requestedId,
+            provider: getModelProvider(subAgent.modelId ?? requestedId),
+            payload: {
+              direction: 'orchestrator_to_subagent',
+              parallel: true,
+              subAgentSlug: targetSlug,
+              subAgentName: subAgent.name,
+              task: taskText,
+              context: isolatedContext,
+            },
+          });
           const subRes = await runSubAgent({
             ai,
             subAgent,
@@ -4902,6 +5105,28 @@ app.post('/api/agent/stream', async (req: Request, res: Response) => {
             parentRound: round,
             timeoutOverrideMs: requestedTimeoutMs,
           });
+          await tursoJournal.appendEvent({
+            taskId: taskRecord.id,
+            eventType: 'agent_handoff',
+            stage: `handoff_done_${targetSlug}`,
+            round,
+            callId: call.id,
+            actionId,
+            toolName: call.name,
+            modelId: subRes.model,
+            provider: getModelProvider(subRes.model),
+            payload: {
+              direction: 'subagent_to_orchestrator',
+              parallel: true,
+              subAgentSlug: targetSlug,
+              subAgentName: subAgent.name,
+              ok: subRes.ok,
+              summary: subRes.summary,
+              modifiedFiles: subRes.modifiedFiles,
+              durationMs: subRes.durationMs,
+              error: subRes.error,
+            },
+          });
           totalUsage.inputTokens += subRes.usage.inputTokens;
           totalUsage.outputTokens += subRes.usage.outputTokens;
           totalUsage.totalTokens += subRes.usage.totalTokens;
@@ -4916,11 +5141,28 @@ app.post('/api/agent/stream', async (req: Request, res: Response) => {
         results,
       };
     } else {
+      const testWriteDelayMs = Number(process.env.PHASE4_TEST_WRITE_DELAY_MS ?? 0);
       const guarded = await runWithWriteOnceGuard({
+        taskId: taskRecord.id,
+        round,
+        callId: call.id,
+        actionId,
         name: call.name,
         args: call.args,
+        journal: tursoJournal,
+        getCurrentContent: () => {
+          if (typeof call.args.path !== 'string') return undefined;
+          const sanitized = sanitizeProjectPath(call.args.path);
+          return sanitized ? fileMap.get(sanitized)?.content : fileMap.get(call.args.path.trim())?.content;
+        },
         completedWriteSet,
         completedWriteOutputs,
+        onBeforeExecuteAfterIntent:
+          testWriteDelayMs > 0
+            ? async () => {
+                await sleep(testWriteDelayMs);
+              }
+            : undefined,
         execute: () =>
           executeWorkspaceTool({
             callName: call.name,
@@ -4948,10 +5190,29 @@ app.post('/api/agent/stream', async (req: Request, res: Response) => {
     for (const f of newlyModified) modifiedSet.add(f);
     for (const a of newlyCreated) artifactSet.add(a);
 
+    if (call.name !== 'write_project_file' && call.name !== 'delete_project_file' && call.name !== 'generate_pdf_report') {
+      await tursoJournal.appendEvent({
+        taskId: taskRecord.id,
+        eventType: 'tool_result',
+        round,
+        callId: call.id,
+        actionId,
+        toolName: call.name,
+        payload: {
+          args: call.args,
+          ok: toolOutput.ok !== false,
+          output: toolOutput,
+          modifiedFiles: newlyModified,
+          createdArtifacts: newlyCreated,
+        },
+      });
+    }
+
     if (toolOutput.ok !== false) {
       const record: CompletedToolCallRecord = {
         key,
         callId: call.id,
+        actionId,
         round,
         name: call.name,
         argsHash,
@@ -4960,10 +5221,10 @@ app.post('/api/agent/stream', async (req: Request, res: Response) => {
         createdArtifacts: newlyCreated,
         completedAt: new Date().toISOString(),
       };
-      completedMap.set(key, record);
       completedMap.set(call.id, record);
+      completedMap.set(actionId, record);
       taskRecord.completedToolCalls.push(record);
-      syncAndSaveTask('running', `completed_${call.name}`, {
+      await syncAndSaveTask('running', `completed_${call.name}`, {
         lastSuccessfulResult: `${call.name} completed at round ${round}`,
       });
     }
@@ -5057,6 +5318,7 @@ app.post('/api/agent/stream', async (req: Request, res: Response) => {
         try {
           toolOutput = await executeTrackedToolCall(startRound, call);
         } catch (toolErr) {
+          if (toolErr instanceof WriteOutcomeUnknownError) throw toolErr;
           toolOutput = {
             ok: false,
             error: toolErr instanceof Error ? toolErr.message : String(toolErr),
@@ -5089,7 +5351,7 @@ app.post('/api/agent/stream', async (req: Request, res: Response) => {
       taskRecord.pendingToolCalls = [];
       startRound += 1;
       taskRecord.currentRound = startRound;
-      syncAndSaveTask('running', `resumed_pending_tools_round_${startRound}`);
+      await syncAndSaveTask('running', `resumed_pending_tools_round_${startRound}`);
     }
 
     const maxRounds = engineMode === 'agent' ? 1 : MAX_TOOL_ROUNDS;
@@ -5102,7 +5364,7 @@ app.post('/api/agent/stream', async (req: Request, res: Response) => {
         ...providerState,
         geminiHistory: appendPendingInputToGeminiHistory(providerState.geminiHistory, pendingInput),
       };
-      syncAndSaveTask('running', `calling_model_round_${round}`);
+      await syncAndSaveTask('running', `calling_model_round_${round}`);
       emitTaskState();
 
       const payload: Record<string, unknown> =
@@ -5169,12 +5431,31 @@ app.post('/api/agent/stream', async (req: Request, res: Response) => {
         round,
         label: `Shadow Swarm (${rawThinking})`,
         isClientClosed: () => clientClosed,
+        onDebugRawRound:
+          req.body?.debugRawTelemetry === true
+            ? (debugInfo) => {
+                sendSse(res, 'debug_raw_round', debugInfo);
+              }
+            : undefined,
       });
 
       if (interaction.openAiAssistantMsg) {
         openAiMessages.push(interaction.openAiAssistantMsg);
       }
       const usedProvider = getModelProvider(interaction.modelUsed);
+      if (Array.isArray(pendingInput) && pendingInput.some((p) => (p as { type?: string })?.type === 'function_result')) {
+        // Prior round's function_result was delivered and answered by the model;
+        // acknowledge that round so future intentional identical writes in new turns are not skipped.
+        await tursoJournal.appendEvent({
+          taskId: taskRecord.id,
+          eventType: 'round_acknowledged',
+          stage: `round_${round}_acknowledged`,
+          round: Math.max(1, round - 1),
+          modelId: interaction.modelUsed || lastModelUsed,
+          provider: usedProvider,
+          payload: { acknowledgedBeforeRound: round },
+        });
+      }
       if (interaction.thoughtSignatures?.length && usedProvider === 'google') {
         taskRecord.thoughtSignatures = [
           ...(taskRecord.thoughtSignatures ?? []),
@@ -5281,11 +5562,12 @@ app.post('/api/agent/stream', async (req: Request, res: Response) => {
           const callId = String(
             step.id ?? `call-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           );
+          const actionId = `act-${callId}`;
           const name = String(step.name ?? '');
           const args = (step.arguments && typeof step.arguments === 'object'
             ? step.arguments
             : {}) as Record<string, unknown>;
-          pendingCalls.push({ id: callId, name, args });
+          pendingCalls.push({ id: callId, actionId, name, args });
 
           sendSse(res, 'step', {
             id: `fn-call-${callId}`,
@@ -5339,7 +5621,23 @@ app.post('/api/agent/stream', async (req: Request, res: Response) => {
       }
 
       taskRecord.pendingToolCalls = [...pendingCalls];
-      syncAndSaveTask('running', `executing_tools_round_${round}`);
+      await tursoJournal.appendEvent({
+        taskId: taskRecord.id,
+        eventType: 'pending_actions_staged',
+        stage: `executing_tools_round_${round}`,
+        round,
+        modelId: interaction.modelUsed || lastModelUsed,
+        provider: usedProvider,
+        payload: {
+          pendingActions: pendingCalls.map((c) => ({
+            callId: c.id,
+            actionId: c.actionId,
+            toolName: c.name,
+            args: c.args,
+          })),
+        },
+      });
+      await syncAndSaveTask('running', `executing_tools_round_${round}`);
       emitTaskState();
 
       const functionResults: Array<{
@@ -5355,6 +5653,7 @@ app.post('/api/agent/stream', async (req: Request, res: Response) => {
         try {
           toolOutput = await executeTrackedToolCall(round, call);
         } catch (toolErr) {
+          if (toolErr instanceof WriteOutcomeUnknownError) throw toolErr;
           toolOutput = {
             ok: false,
             error: toolErr instanceof Error ? toolErr.message : String(toolErr),
@@ -5409,20 +5708,20 @@ app.post('/api/agent/stream', async (req: Request, res: Response) => {
       pendingInput = functionResults;
       taskRecord.pendingToolCalls = [];
       taskRecord.currentRound = round + 1;
-      syncAndSaveTask('running', `awaiting_round_${round + 1}`, {
+      await syncAndSaveTask('running', `awaiting_round_${round + 1}`, {
         lastSuccessfulResult: combinedOutput || `Completed ${pendingCalls.length} tool call(s) at round ${round}`,
       });
     }
 
     if (clientClosed) {
-      syncAndSaveTask('recoverable', `interrupted_at_round_${taskRecord.currentRound}`, {
+      await syncAndSaveTask('recoverable', `interrupted_at_round_${taskRecord.currentRound}`, {
         errorMessage: 'Stream connection closed before completion; task saved for resume.',
         lastSuccessfulResult: combinedOutput || undefined,
       });
       return;
     }
 
-    syncAndSaveTask('completed', 'completed', {
+    await syncAndSaveTask('completed', 'completed', {
       lastSuccessfulResult: combinedOutput || 'Completed.',
     });
     emitTaskState();
@@ -5445,6 +5744,40 @@ app.post('/api/agent/stream', async (req: Request, res: Response) => {
       succeeded: true,
     });
   } catch (err) {
+    if (err instanceof WriteOutcomeUnknownError) {
+      const unknownWrites = (await tursoJournal.getWriteRecoveryState(taskRecord.id)).unknownWrites;
+      await tursoJournal.appendEvent({
+        taskId: taskRecord.id,
+        eventType: 'outcome_unknown_paused',
+        stage: 'outcome_unknown_confirmation_required',
+        round: taskRecord.currentRound,
+        callId: err.unknownIntent.callId,
+        actionId: err.unknownIntent.actionId,
+        toolName: err.unknownIntent.toolName,
+        payload: { unknownWrites, message: err.message },
+      });
+      await syncAndSaveTask('awaiting_confirmation', 'outcome_unknown_confirmation_required', {
+        errorMessage: err.message,
+        lastSuccessfulResult: combinedOutput || undefined,
+      });
+      emitTaskState();
+      sendSse(res, 'confirmation_required', {
+        taskId: taskRecord.id,
+        status: 'awaiting_confirmation',
+        unknownWrites,
+        message: err.message,
+      });
+      sendSse(res, 'error', {
+        taskId: taskRecord.id,
+        taskStatus: 'awaiting_confirmation',
+        status: 409,
+        code: 'WRITE_OUTCOME_UNKNOWN',
+        unknownWrites,
+        message: err.message,
+      });
+      return;
+    }
+
     const formatted = formatApiError(err);
     const timedOut = err instanceof ModelTimeoutError || isTimeoutError(err);
     const failedModelId = lastModelUsed || requestedId;
@@ -5477,20 +5810,22 @@ app.post('/api/agent/stream', async (req: Request, res: Response) => {
         ? new Date(Date.now() + formatted.retryAfterSec * 1000).toISOString()
         : undefined);
     const recoveryStatus: PersistedTaskStatus = isQuotaWait ? 'waiting_for_provider' : 'recoverable';
-    syncAndSaveTask(
-      recoveryStatus,
-      isQuotaWait
-        ? 'waiting_for_provider_quota'
-        : timedOut
-          ? `timed_out_at_round_${taskRecord.currentRound}`
-          : `paused_at_round_${taskRecord.currentRound}`,
-      {
-        waitUntil,
-        retryAfterSec: formatted.retryAfterSec,
-        errorMessage: formatted.message,
-        lastSuccessfulResult: combinedOutput || undefined,
-      },
-    );
+    if (!(err instanceof DurableStoreError)) {
+      await syncAndSaveTask(
+        recoveryStatus,
+        isQuotaWait
+          ? 'waiting_for_provider_quota'
+          : timedOut
+            ? `timed_out_at_round_${taskRecord.currentRound}`
+            : `paused_at_round_${taskRecord.currentRound}`,
+        {
+          waitUntil,
+          retryAfterSec: formatted.retryAfterSec,
+          errorMessage: formatted.message,
+          lastSuccessfulResult: combinedOutput || undefined,
+        },
+      );
+    }
     emitTaskState();
     sendSse(res, 'error', {
       taskId: taskRecord.id,
@@ -5498,6 +5833,7 @@ app.post('/api/agent/stream', async (req: Request, res: Response) => {
       waitUntil,
       retryAfterSec: formatted.retryAfterSec,
       status: formatted.status,
+      code: formatted.code,
       timedOut,
       message: formatted.message,
     });
@@ -5509,6 +5845,14 @@ app.post('/api/agent/stream', async (req: Request, res: Response) => {
 });
 
 async function startServer(): Promise<void> {
+  try {
+    await loadTasks();
+    console.log(`[turso] Loaded ${taskStore.size} durable task snapshot(s).`);
+  } catch (err) {
+    console.warn(
+      `[turso] Durable store unavailable at startup (writes will return HTTP 503): ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
   const isProd = process.env.NODE_ENV === 'production';
 
   if (isProd) {
@@ -5589,8 +5933,12 @@ export class ErrorOverlay extends HTMLElement {}
     app.use(vite.middlewares);
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`IKECodespace server listening on http://localhost:${PORT}`);
+  });
+  server.on('error', (err) => {
+    console.error(`Failed to bind server on port ${PORT}:`, err);
+    process.exit(1);
   });
 }
 

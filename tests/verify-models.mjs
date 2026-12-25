@@ -33,8 +33,8 @@ export function redactSecrets(value) {
   if (typeof value === 'string') {
     let out = value
       .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED_GOOGLE_KEY]')
-      .replace(/sk-or-v1-[0-9A-Za-z]{20,}/g, '[REDACTED_OPENROUTER_KEY]')
-      .replace(/sk-[0-9A-Za-z_-]{20,}/g, '[REDACTED_API_KEY]')
+      .replace(/(^|[^A-Za-z0-9])(sk-or-v1-[0-9A-Za-z]{20,})/g, '$1[REDACTED_OPENROUTER_KEY]')
+      .replace(/(^|[^A-Za-z0-9])(sk-[0-9A-Za-z_-]{20,})/g, '$1[REDACTED_API_KEY]')
       .replace(/nvapi-[0-9A-Za-z_-]{20,}/g, '[REDACTED_NVIDIA_KEY]')
       .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED_TOKEN]');
     for (const envKey of ['GEMINI_API_KEY', 'OPENROUTER_API_KEY', 'OPENAI_COMPAT_API_KEY', 'NVIDIA_API_KEY']) {
@@ -116,7 +116,7 @@ function summarizeSteps(interaction) {
   }));
 }
 
-function estimateRequests(plan) {
+function estimateRequests(plan, checks) {
   const perIterCost = {
     inference: 1,
     structuredToolCall: 1,
@@ -124,26 +124,21 @@ function estimateRequests(plan) {
     invalidArgRecovery: 3,
     contextRetention: 2,
   };
+  const activeChecks = checks && checks.length > 0 ? checks : Object.keys(perIterCost);
   const breakdown = {};
   let grandTotal = 0;
   for (const item of plan) {
-    const perModel =
-      item.iterations *
-      (perIterCost.inference +
-        perIterCost.structuredToolCall +
-        perIterCost.multiRoundToolCall +
-        perIterCost.invalidArgRecovery +
-        perIterCost.contextRetention);
+    const perCheck = {};
+    let perModel = 0;
+    for (const c of activeChecks) {
+      const cost = item.iterations * (perIterCost[c] ?? 1);
+      perCheck[c] = cost;
+      perModel += cost;
+    }
     breakdown[item.modelId] = {
       iterationsPerCheck: item.iterations,
       estimatedRequests: perModel,
-      perCheck: {
-        inference: item.iterations * perIterCost.inference,
-        structuredToolCall: item.iterations * perIterCost.structuredToolCall,
-        multiRoundToolCall: item.iterations * perIterCost.multiRoundToolCall,
-        invalidArgRecovery: item.iterations * perIterCost.invalidArgRecovery,
-        contextRetention: item.iterations * perIterCost.contextRetention,
-      },
+      perCheck,
     };
     grandTotal += perModel;
   }
@@ -690,21 +685,45 @@ export async function runSingleCheck(ai, modelId, checkName) {
 async function main() {
   const args = process.argv.slice(2);
   const dryRun = args.includes('--dry-run');
-  const checks = [
+  const readFlag = (prefix) => {
+    const found = args.find((a) => a.startsWith(prefix));
+    return found ? found.slice(prefix.length).trim() : '';
+  };
+  const checkFlag = readFlag('--check=');
+  const modelFlag = readFlag('--model=');
+  const iterationsFlag = Number(readFlag('--iterations=') || 0);
+
+  const allChecks = [
     'inference',
     'structuredToolCall',
     'multiRoundToolCall',
     'invalidArgRecovery',
     'contextRetention',
   ];
+  const checks = checkFlag
+    ? checkFlag.split(',').map((s) => s.trim()).filter((s) => allChecks.includes(s))
+    : allChecks;
+  if (checks.length === 0) {
+    throw new Error(`No valid checks selected for --check=${checkFlag}`);
+  }
 
-  const plan = [
+  let plan = [
     { modelId: 'gemini-3.5-flash-lite', iterations: 10 },
     { modelId: 'gemini-helium', iterations: 1 },
   ];
-  const estimate = estimateRequests(plan);
+  if (modelFlag) {
+    const allowedModels = modelFlag.split(',').map((s) => s.trim()).filter(Boolean);
+    plan = allowedModels.map((mId) => ({
+      modelId: mId,
+      iterations: iterationsFlag > 0 ? iterationsFlag : mId === 'gemini-helium' ? 1 : 10,
+    }));
+  } else if (iterationsFlag > 0) {
+    plan = plan.map((p) => ({ ...p, iterations: iterationsFlag }));
+  }
 
-  console.log('=== PHASE 1 INDEPENDENT VERIFICATION ESTIMATE ===');
+  const estimate = estimateRequests(plan, checks);
+
+  console.log('=== VERIFICATION REQUEST ESTIMATE ===');
   console.log(JSON.stringify(estimate, null, 2));
 
   if (dryRun) {
@@ -785,12 +804,15 @@ async function main() {
 
   fs.mkdirSync(LOG_DIR, { recursive: true });
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const logPath = path.join(LOG_DIR, `phase1-verify-${stamp}.json`);
-  const latestPath = path.join(LOG_DIR, 'phase1-latest.json');
+  const isFiltered = Boolean(checkFlag || modelFlag);
+  const logPrefix = isFiltered ? 'check2-verify' : 'phase1-verify';
+  const latestName = isFiltered ? 'check2-latest.json' : 'phase1-latest.json';
+  const logPath = path.join(LOG_DIR, `${logPrefix}-${stamp}.json`);
+  const latestPath = path.join(LOG_DIR, latestName);
   fs.writeFileSync(logPath, JSON.stringify(redactedReport, null, 2), 'utf8');
   fs.writeFileSync(latestPath, JSON.stringify(redactedReport, null, 2), 'utf8');
 
-  console.log('\n=== PHASE 1 SUMMARY ===');
+  console.log(`\n=== ${isFiltered ? 'TARGETED CHECK' : 'PHASE 1'} SUMMARY ===`);
   for (const [mId, mData] of Object.entries(redactedReport.models)) {
     console.log(`Model: ${mId} (requestsSent=${mData.requestsSent}, stoppedOn429=${mData.stoppedOn429})`);
     for (const [cName, cData] of Object.entries(mData.checks)) {
