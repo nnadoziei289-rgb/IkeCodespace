@@ -4,6 +4,11 @@ dist/
 coverage/
 .DS_Store
 *.log
+logs/
+tests/logs/
 .env*
 !.env.example
 .data/
+*.db
+*.sqlite*
+.aistudio/
