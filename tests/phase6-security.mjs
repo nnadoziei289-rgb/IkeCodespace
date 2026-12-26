@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -13,10 +12,9 @@ import {
   resolveAndValidatePublicUrl,
   safePublicFetch,
 } from '../src/utils/accessControl.ts';
+import { apiFetch } from '../src/utils/apiFetch.ts';
 import { parseWorkspaceBundle } from '../src/utils/workspace.ts';
 
-const TEST_TOKEN = `phase6-test-token-${crypto.randomBytes(24).toString('hex')}`;
-const WRONG_TOKEN = `phase6-wrong-token-${crypto.randomBytes(24).toString('hex')}`;
 const CSRF_HEADER = { 'X-Requested-With': 'IKECodespace' };
 
 function getFreePort() {
@@ -44,7 +42,7 @@ async function waitForHealth(baseUrl, timeoutMs = 15000) {
   throw new Error(`Server at ${baseUrl} did not become healthy within ${timeoutMs}ms`);
 }
 
-function startServer({ port, dbFile, accessToken }) {
+function startServer({ port, dbFile }) {
   const env = {
     ...process.env,
     NODE_ENV: 'production',
@@ -55,11 +53,7 @@ function startServer({ port, dbFile, accessToken }) {
     TURSO_AUTH_TOKEN: '',
     GEMINI_API_KEY: '',
   };
-  if (accessToken === undefined) {
-    delete env.APP_ACCESS_TOKEN;
-  } else {
-    env.APP_ACCESS_TOKEN = accessToken;
-  }
+  delete env.APP_ACCESS_TOKEN;
   delete env.SESSION_SIGNING_KEY;
 
   const preflight = path.resolve(process.cwd(), 'node_modules/tsx/dist/preflight.cjs');
@@ -115,214 +109,148 @@ async function rawReq(baseUrl, method, route, { headers = {}, body } = {}) {
   return { status: res.status, headers: res.headers, text, json };
 }
 
-function extractCookiePair(setCookie) {
-  assert.ok(setCookie, 'Expected Set-Cookie header');
-  const first = setCookie.split(';')[0];
-  assert.ok(first.startsWith('ike_session='), `Unexpected cookie: ${first}`);
-  return first;
-}
-
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ike-phase6-'));
 const dbFile = path.join(tmpDir, 'turso-test.db');
 
-const ALL_PROTECTED_ROUTES = [
-  ['GET', '/api/auth/session'],
-  ['POST', '/api/auth/logout'],
-  ['GET', '/api/models/availability'],
-  ['GET', '/api/models/discover'],
-  ['GET', '/api/models/routing-status'],
+const GET_ROUTES = [
+  '/api/health',
+  '/api/models/availability',
+  '/api/models/discover',
+  '/api/models/routing-status',
+  '/api/tasks',
+  '/api/tasks/nonexistent-id',
+  '/api/journal/status',
+  '/api/tasks/nonexistent-id/journal',
+  '/api/hacker-news?category=top&limit=1',
+];
+
+const WRITE_ROUTES = [
   ['POST', '/api/models/verify', { provider: 'invalid-provider' }],
-  ['GET', '/api/tasks'],
-  ['GET', '/api/tasks/nonexistent-id'],
-  ['DELETE', '/api/tasks/nonexistent-id'],
-  ['GET', '/api/journal/status'],
-  ['GET', '/api/tasks/nonexistent-id/journal'],
-  ['GET', '/api/hacker-news?category=top&limit=1'],
+  ['DELETE', '/api/tasks/nonexistent-id', undefined],
   ['POST', '/api/connectors/github/import', { repo: '../invalid' }],
   ['POST', '/api/connectors/http-fetch', { url: 'http://127.0.0.1' }],
   ['POST', '/api/pdf/generate', { title: '', sections: [] }],
   ['POST', '/api/agent/stream', {}],
 ];
 
-// Note: GET /api/hacker-news and GET /api/models/discover may make non-AI outbound HTTP calls;
-// verify auth status only (pass/fail is "not 401/403/503"). Keep zero live model calls.
-
 let activeChild = null;
 try {
   // =========================================================================
-  // 1) Fail-closed: missing APP_ACCESS_TOKEN
+  // 1) Server boots without APP_ACCESS_TOKEN; auth routes removed; CSRF on writes
   // =========================================================================
   {
     const port = await getFreePort();
     const baseUrl = `http://127.0.0.1:${port}`;
-    const srv = startServer({ port, dbFile, accessToken: undefined });
+    const srv = startServer({ port, dbFile });
     activeChild = srv.child;
     await waitForHealth(baseUrl);
 
-    const health = await rawReq(baseUrl, 'GET', '/api/health');
-    assert.equal(health.status, 200, 'health should remain public');
+    // Removed auth routes return 404 (and POST without header returns 403 first)
+    const authGet = await rawReq(baseUrl, 'GET', '/api/auth/session');
+    assert.equal(authGet.status, 404, `GET /api/auth/session expected 404, got ${authGet.status}`);
+    assert.equal(authGet.headers.get('set-cookie'), null);
 
-    const tasks = await rawReq(baseUrl, 'GET', '/api/tasks');
-    assert.equal(tasks.status, 503);
-    assert.equal(tasks.json?.code, 'ACCESS_TOKEN_NOT_CONFIGURED');
-
-    const login = await rawReq(baseUrl, 'POST', '/api/auth/login', {
-      headers: CSRF_HEADER,
-      body: { token: TEST_TOKEN },
-    });
-    assert.equal(login.status, 503);
-    assert.equal(login.json?.code, 'ACCESS_TOKEN_NOT_CONFIGURED');
-
-    await stopServer(srv.child);
-    activeChild = null;
-    console.log('PASS fail_closed_missing_token');
-  }
-
-  // =========================================================================
-  // 2) Fail-closed: short APP_ACCESS_TOKEN (< 32 chars)
-  // =========================================================================
-  {
-    const port = await getFreePort();
-    const baseUrl = `http://127.0.0.1:${port}`;
-    const srv = startServer({ port, dbFile, accessToken: 'too-short-31-chars-12345678901' });
-    activeChild = srv.child;
-    await waitForHealth(baseUrl);
-
-    const health = await rawReq(baseUrl, 'GET', '/api/health');
-    assert.equal(health.status, 200);
-
-    const tasks = await rawReq(baseUrl, 'GET', '/api/tasks');
-    assert.equal(tasks.status, 503);
-    assert.equal(tasks.json?.code, 'ACCESS_TOKEN_NOT_CONFIGURED');
-
-    const withBearer = await rawReq(baseUrl, 'GET', '/api/tasks', {
-      headers: { Authorization: 'Bearer too-short-31-chars-12345678901' },
-    });
-    assert.equal(withBearer.status, 503);
-    assert.equal(withBearer.json?.code, 'ACCESS_TOKEN_NOT_CONFIGURED');
-
-    await stopServer(srv.child);
-    activeChild = null;
-    console.log('PASS fail_closed_short_token');
-  }
-
-  // =========================================================================
-  // 3) Full route matrix + CSRF + SSRF + rate limits
-  // =========================================================================
-  {
-    const port = await getFreePort();
-    const baseUrl = `http://127.0.0.1:${port}`;
-    const srv = startServer({ port, dbFile, accessToken: TEST_TOKEN });
-    activeChild = srv.child;
-    await waitForHealth(baseUrl);
-
-    // Health always 200
-    const health = await rawReq(baseUrl, 'GET', '/api/health');
-    assert.equal(health.status, 200);
-
-    // Login cookie flow + attribute assertions
-    const loginOk = await rawReq(baseUrl, 'POST', '/api/auth/login', {
+    const authLogin = await rawReq(baseUrl, 'POST', '/api/auth/login', {
       headers: { ...CSRF_HEADER, Origin: baseUrl },
-      body: { token: TEST_TOKEN },
+      body: { token: 'anything' },
     });
-    assert.equal(loginOk.status, 200, `Expected 200 on valid login, got ${loginOk.status}: ${loginOk.text}`);
-    const setCookie = loginOk.headers.get('set-cookie') || '';
-    for (const attr of ['HttpOnly', 'Secure', 'SameSite=None', 'Partitioned']) {
-      assert.ok(setCookie.includes(attr), `Set-Cookie missing ${attr}: ${setCookie}`);
-    }
-    const cookiePair = extractCookiePair(setCookie);
+    assert.equal(authLogin.status, 404, `POST /api/auth/login expected 404, got ${authLogin.status}`);
+    assert.equal(authLogin.headers.get('set-cookie'), null);
 
-    // Check every protected route without token, wrong bearer, wrong cookie, right bearer, right cookie
-    const routeSummary = [];
-    for (const [method, route, body] of ALL_PROTECTED_ROUTES) {
-      const noTok = await rawReq(baseUrl, method, route, { body });
-      assert.equal(noTok.status, 401, `${method} ${route} without token expected 401, got ${noTok.status}`);
+    const authLogout = await rawReq(baseUrl, 'POST', '/api/auth/logout', {
+      headers: { ...CSRF_HEADER, Origin: baseUrl },
+    });
+    assert.equal(authLogout.status, 404, `POST /api/auth/logout expected 404, got ${authLogout.status}`);
+    assert.equal(authLogout.headers.get('set-cookie'), null);
+    console.log('PASS auth_routes_removed (/api/auth/* -> 404, no cookies)');
 
-      const wrongBearer = await rawReq(baseUrl, method, route, {
-        headers: { Authorization: `Bearer ${WRONG_TOKEN}` },
-        body,
-      });
-      assert.equal(wrongBearer.status, 401, `${method} ${route} wrong bearer expected 401, got ${wrongBearer.status}`);
-
-      const wrongCookie = await rawReq(baseUrl, method, route, {
-        headers: { Cookie: 'ike_session=bad.1234567890123.invalidsig' },
-        body,
-      });
-      assert.equal(wrongCookie.status, 401, `${method} ${route} wrong cookie expected 401, got ${wrongCookie.status}`);
-
-      const rightBearer = await rawReq(baseUrl, method, route, {
-        headers: { Authorization: `Bearer ${TEST_TOKEN}` },
-        body,
-      });
+    // GET routes open without auth or X-Requested-With
+    const getSummary = [];
+    for (const route of GET_ROUTES) {
+      const r = await rawReq(baseUrl, 'GET', route);
       assert.ok(
-        ![401, 403, 503].includes(rightBearer.status),
-        `${method} ${route} right bearer failed auth (${rightBearer.status}): ${rightBearer.text.slice(0, 200)}`,
+        ![401, 403, 503].includes(r.status),
+        `GET ${route} failed unexpectedly (${r.status}): ${r.text.slice(0, 200)}`,
       );
-
-      const rightCookie = await rawReq(baseUrl, method, route, {
-        headers: { Cookie: cookiePair, ...CSRF_HEADER, Origin: baseUrl },
-        body,
-      });
-      assert.ok(
-        ![401, 403, 503].includes(rightCookie.status),
-        `${method} ${route} right cookie failed auth (${rightCookie.status}): ${rightCookie.text.slice(0, 200)}`,
-      );
-
-      routeSummary.push(`${method} ${route} [no:${noTok.status} wrongB:${wrongBearer.status} wrongC:${wrongCookie.status} okB:${rightBearer.status} okC:${rightCookie.status}]`);
+      getSummary.push(`GET ${route} -> ${r.status}`);
     }
-    console.log(`PASS route_matrix (${routeSummary.length} routes + /api/health)`);
-    for (const line of routeSummary) console.log(`  ${line}`);
+    console.log(`PASS public_get_routes (${GET_ROUTES.length} routes open without token/cookie)`);
+    for (const line of getSummary) console.log(`  ${line}`);
 
-    // CSRF tests on cookie-authenticated write routes + login
-    const csrfTargets = [
-      ['POST', '/api/auth/login', { token: TEST_TOKEN }],
-      ['POST', '/api/connectors/github/import', { repo: '../invalid' }],
-      ['DELETE', '/api/tasks/nonexistent-id', undefined],
-      ['POST', '/api/connectors/http-fetch', { url: 'http://127.0.0.1' }],
-      ['POST', '/api/auth/logout', undefined],
-    ];
-    for (const [method, route, body] of csrfTargets) {
+    // Every write route enforces Origin + X-Requested-With WITHOUT a session cookie
+    const writeSummary = [];
+    for (const [method, route, body] of WRITE_ROUTES) {
       const noHeader = await rawReq(baseUrl, method, route, {
-        headers: { Cookie: cookiePair, Origin: baseUrl },
+        headers: { Origin: baseUrl },
         body,
       });
-      assert.equal(noHeader.status, 403, `CSRF missing header on ${method} ${route} expected 403, got ${noHeader.status}`);
+      assert.equal(noHeader.status, 403, `${method} ${route} missing X-Requested-With expected 403, got ${noHeader.status}`);
       assert.equal(noHeader.json?.code, 'CSRF_CHECK_FAILED');
 
-      const badOrigin = await rawReq(baseUrl, method, route, {
-        headers: { Cookie: cookiePair, ...CSRF_HEADER, Origin: 'https://evil.example' },
+      const wrongHeader = await rawReq(baseUrl, method, route, {
+        headers: { 'X-Requested-With': 'OtherApp', Origin: baseUrl },
         body,
       });
-      assert.equal(badOrigin.status, 403, `CSRF bad Origin on ${method} ${route} expected 403, got ${badOrigin.status}`);
-      assert.equal(badOrigin.json?.code, 'CSRF_CHECK_FAILED');
-    }
-    // Verify X-Forwarded-Host CSRF matching behind proxy still works
-    const xfhOk = await rawReq(baseUrl, 'POST', '/api/connectors/http-fetch', {
-      headers: {
-        Cookie: cookiePair,
-        ...CSRF_HEADER,
-        'X-Forwarded-Host': 'app.example.test',
-        Origin: 'https://app.example.test',
-      },
-      body: { url: 'http://127.0.0.1' },
-    });
-    assert.equal(xfhOk.status, 400, `Expected CSRF pass (SSRF 400) with matching X-Forwarded-Host, got ${xfhOk.status}`);
-    const xfhBad = await rawReq(baseUrl, 'POST', '/api/connectors/http-fetch', {
-      headers: {
-        Cookie: cookiePair,
-        ...CSRF_HEADER,
-        'X-Forwarded-Host': 'app.example.test',
-        Origin: 'https://evil.example',
-      },
-      body: { url: 'http://127.0.0.1' },
-    });
-    assert.equal(xfhBad.status, 403, `Expected CSRF 403 with mismatched Origin vs X-Forwarded-Host, got ${xfhBad.status}`);
-    console.log(`PASS csrf_matrix (${csrfTargets.length} write routes + X-Forwarded-Host check)`);
+      assert.equal(wrongHeader.status, 403, `${method} ${route} wrong X-Requested-With expected 403, got ${wrongHeader.status}`);
+      assert.equal(wrongHeader.json?.code, 'CSRF_CHECK_FAILED');
 
-    // Verify removed /api/sync/* routes no longer exist (still protected by auth middleware -> 404 when authed)
+      const badOrigin = await rawReq(baseUrl, method, route, {
+        headers: { ...CSRF_HEADER, Origin: 'https://evil.example' },
+        body,
+      });
+      assert.equal(badOrigin.status, 403, `${method} ${route} mismatched Origin expected 403, got ${badOrigin.status}`);
+      assert.equal(badOrigin.json?.code, 'CSRF_CHECK_FAILED');
+
+      const nullOrigin = await rawReq(baseUrl, method, route, {
+        headers: { ...CSRF_HEADER, Origin: 'null' },
+        body,
+      });
+      assert.equal(nullOrigin.status, 403, `${method} ${route} Origin: null expected 403, got ${nullOrigin.status}`);
+      assert.equal(nullOrigin.json?.code, 'CSRF_CHECK_FAILED');
+
+      const matchingOrigin = await rawReq(baseUrl, method, route, {
+        headers: { ...CSRF_HEADER, Origin: baseUrl },
+        body,
+      });
+      assert.ok(
+        ![401, 403, 503].includes(matchingOrigin.status),
+        `${method} ${route} valid Origin+header expected non-401/403/503, got ${matchingOrigin.status}: ${matchingOrigin.text.slice(0, 200)}`,
+      );
+
+      const xfhMatch = await rawReq(baseUrl, method, route, {
+        headers: {
+          ...CSRF_HEADER,
+          'X-Forwarded-Host': 'app.example.test',
+          Origin: 'https://app.example.test',
+        },
+        body,
+      });
+      assert.ok(
+        ![401, 403, 503].includes(xfhMatch.status),
+        `${method} ${route} valid X-Forwarded-Host expected non-401/403/503, got ${xfhMatch.status}`,
+      );
+
+      const xfhMismatch = await rawReq(baseUrl, method, route, {
+        headers: {
+          ...CSRF_HEADER,
+          'X-Forwarded-Host': 'app.example.test',
+          Origin: 'https://evil.example',
+        },
+        body,
+      });
+      assert.equal(xfhMismatch.status, 403, `${method} ${route} mismatched X-Forwarded-Host expected 403, got ${xfhMismatch.status}`);
+
+      writeSummary.push(
+        `${method} ${route} [noHdr:${noHeader.status} badHdr:${wrongHeader.status} badOrig:${badOrigin.status} nullOrig:${nullOrigin.status} ok:${matchingOrigin.status} xfhOk:${xfhMatch.status} xfhBad:${xfhMismatch.status}]`,
+      );
+    }
+    console.log(`PASS write_csrf_matrix (${WRITE_ROUTES.length} write routes enforced without cookies)`);
+    for (const line of writeSummary) console.log(`  ${line}`);
+
+    // Removed /api/sync/* routes stay 404
     for (const [m, r] of [['POST', '/api/sync/create'], ['GET', '/api/sync/AAAAAA'], ['PUT', '/api/sync/AAAAAA']]) {
       const res = await rawReq(baseUrl, m, r, {
-        headers: { Authorization: `Bearer ${TEST_TOKEN}` },
+        headers: m === 'GET' ? {} : CSRF_HEADER,
         body: m === 'GET' ? undefined : { snapshot: {} },
       });
       assert.equal(res.status, 404, `Removed sync route ${m} ${r} expected 404, got ${res.status}`);
@@ -352,7 +280,7 @@ try {
     ];
     for (const url of ssrfUrls) {
       const r = await rawReq(baseUrl, 'POST', '/api/connectors/http-fetch', {
-        headers: { Authorization: `Bearer ${TEST_TOKEN}` },
+        headers: CSRF_HEADER,
         body: { url },
       });
       assert.equal(r.status, 400, `SSRF URL not blocked (${r.status}): ${url} -> ${r.text}`);
@@ -371,57 +299,24 @@ try {
     ];
     for (const repo of badRepos) {
       const r = await rawReq(baseUrl, 'POST', '/api/connectors/github/import', {
-        headers: { Authorization: `Bearer ${TEST_TOKEN}` },
+        headers: CSRF_HEADER,
         body: { repo },
       });
       assert.equal(r.status, 400, `GitHub import payload not blocked (${r.status}): ${repo} -> ${r.text}`);
     }
     console.log(`PASS ssrf_github_import_blocked (${badRepos.length} payloads)`);
 
-    // Single-user: /api/agent/stream is NOT per-IP rate-limited (12 consecutive empty calls -> all 400, zero 429)
+    // /api/agent/stream is not rate-limited (12 consecutive empty calls -> all 400, zero 429)
     for (let i = 1; i <= 12; i++) {
       const r = await rawReq(baseUrl, 'POST', '/api/agent/stream', {
-        headers: { Authorization: `Bearer ${TEST_TOKEN}` },
+        headers: CSRF_HEADER,
         body: {},
       });
-      assert.equal(r.status, 400, `agent stream request #${i} expected 400 (no rate limit), got ${r.status}`);
+      assert.equal(r.status, 400, `agent stream request #${i} expected 400, got ${r.status}`);
     }
     console.log('PASS agent_stream_no_per_client_limit (12/12 -> 400, 0 x 429)');
 
-    // Global failed-login limiter (5 failed attempts -> 6th wrong token returns 429),
-    // AND correct APP_ACCESS_TOKEN MUST STILL SUCCEED (200) and reset the failed-login window.
-    let login429 = null;
-    for (let i = 1; i <= 6; i++) {
-      const r = await rawReq(baseUrl, 'POST', '/api/auth/login', {
-        headers: { ...CSRF_HEADER, 'X-Forwarded-For': `198.51.100.${i}` },
-        body: { token: WRONG_TOKEN },
-      });
-      if (i <= 5) {
-        assert.equal(r.status, 401, `login fail #${i} expected 401, got ${r.status}`);
-      } else {
-        login429 = r;
-      }
-    }
-    assert.equal(login429?.status, 429, `Expected 429 on 6th global failed login, got ${login429?.status}`);
-    assert.ok(Number(login429?.headers.get('retry-after')) >= 1, 'Expected Retry-After header on login 429');
-
-    // Correct token MUST NOT be locked out even while failed-login limiter is at 429
-    const validAfterLockout = await rawReq(baseUrl, 'POST', '/api/auth/login', {
-      headers: { ...CSRF_HEADER, 'X-Forwarded-For': '203.0.113.100' },
-      body: { token: TEST_TOKEN },
-    });
-    assert.equal(validAfterLockout.status, 200, `Expected 200 with valid token during lockout, got ${validAfterLockout.status}`);
-    assert.ok((validAfterLockout.headers.get('set-cookie') || '').includes('HttpOnly'));
-
-    // Successful login resets the global failed-login window
-    const wrongAfterReset = await rawReq(baseUrl, 'POST', '/api/auth/login', {
-      headers: { ...CSRF_HEADER },
-      body: { token: WRONG_TOKEN },
-    });
-    assert.equal(wrongAfterReset.status, 401, `Expected fresh 401 after reset, got ${wrongAfterReset.status}`);
-    console.log(`PASS global_failed_login_limiter (5x401 -> 6th 429 Retry-After=${login429.headers.get('retry-after')} -> valid 200 -> reset 401)`);
-
-    // Verify JSON Export/Import round-trips all 17 workspace fields previously carried by sync
+    // Export/Import round-trip of all 17 workspace fields
     const sampleSnapshot = {
       version: 6,
       exportedAt: '2026-12-26T00:00:00.000Z',
@@ -451,16 +346,38 @@ try {
   }
 
   // =========================================================================
-  // 4) Unit tests for SSRF DNS, redirects, size cap, timeout, allowlist
+  // 2) apiFetch attaches X-Requested-With on same-origin /api/* calls
   // =========================================================================
   {
-    // Blocked IP checks
+    const origFetch = globalThis.fetch;
+    const calls = [];
+    globalThis.fetch = async (input, init) => {
+      calls.push({ input, init });
+      return new Response('ok', { status: 200 });
+    };
+    try {
+      await apiFetch('/api/agent/stream', { method: 'POST', body: '{}' });
+      assert.equal(calls.length, 1);
+      assert.equal(new Headers(calls[0].init?.headers).get('X-Requested-With'), 'IKECodespace');
+
+      await apiFetch('https://external.example/api/data', { method: 'POST' });
+      assert.equal(calls.length, 2);
+      assert.equal(new Headers(calls[1].init?.headers).get('X-Requested-With'), null);
+      console.log('PASS apiFetch_attaches_x_requested_with');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  }
+
+  // =========================================================================
+  // 3) Unit tests for SSRF DNS, redirects, size cap, timeout, allowlist
+  // =========================================================================
+  {
     for (const ip of ['127.0.0.1', '10.1.2.3', '172.16.5.4', '192.168.0.1', '169.254.169.254', '100.64.0.1', '::1', '::ffff:127.0.0.1', '::ffff:192.168.0.1', 'fe80::1', 'fc00::1', '64:ff9b::127.0.0.1']) {
       assert.equal(isBlockedIp(ip), true, `Expected blocked IP: ${ip}`);
     }
     assert.equal(isBlockedIp('93.184.216.34'), false);
 
-    // DNS resolving to blocked IPs
     for (const badIp of ['127.0.0.1', '169.254.169.254', '10.1.2.3', '::ffff:192.168.0.1']) {
       await assert.rejects(
         () => resolveAndValidatePublicUrl('https://attacker.example/', {
@@ -473,7 +390,6 @@ try {
       );
     }
 
-    // Host allowlist & requireHttps
     await assert.rejects(
       () => resolveAndValidatePublicUrl('https://evil.example/file.js', {
         allowedHosts: ['raw.githubusercontent.com'],
@@ -491,11 +407,9 @@ try {
       /only https/i,
     );
 
-    // Mock http.request to test redirect blocking, size cap, and timeout without weakening IP rules
     const origHttpRequest = http.request;
     const publicLookup = async () => [{ address: '93.184.216.34', family: 4 }];
     try {
-      // Redirect to metadata / localhost
       for (const target of ['http://169.254.169.254/latest/meta-data/', 'http://127.0.0.1/admin']) {
         http.request = (_url, _opts, cb) => {
           const req = new EventEmitter();
@@ -516,7 +430,6 @@ try {
         );
       }
 
-      // Size cap abort
       http.request = (_url, _opts, cb) => {
         const req = new EventEmitter();
         req.destroy = () => {};
@@ -539,7 +452,6 @@ try {
         /size limit/i,
       );
 
-      // Slow-drip timeout abort
       http.request = (_url, _opts, cb) => {
         const req = new EventEmitter();
         let timer = null;
@@ -571,7 +483,7 @@ try {
   }
 
   // =========================================================================
-  // 5) Client bundle check (dist/)
+  // 4) Client bundle check (dist/): ensure auth UI/routes/tokens are completely gone
   // =========================================================================
   {
     const distDir = path.resolve(process.cwd(), 'dist');
@@ -585,17 +497,19 @@ try {
       }
     };
     walk(distDir);
+    const forbidden = ['AuthGate', 'APP_ACCESS_TOKEN', 'SESSION_SIGNING_KEY', '/api/auth/', 'ike-auth-required'];
     let hits = 0;
     for (const file of files) {
       const content = fs.readFileSync(file, 'utf8');
-      if (content.includes(TEST_TOKEN) || content.includes('process.env.APP_ACCESS_TOKEN') || content.includes('APP_ACCESS_TOKEN')) {
-        // Allow user-facing setup message? No, AuthGate intentionally avoids printing env name; check strictly.
-        console.error(`BUNDLE_HIT: ${path.relative(process.cwd(), file)}`);
-        hits++;
+      for (const term of forbidden) {
+        if (content.includes(term)) {
+          console.error(`BUNDLE_HIT (${term}): ${path.relative(process.cwd(), file)}`);
+          hits++;
+        }
       }
     }
-    assert.equal(hits, 0, `Found ${hits} bundle reference(s) to access token`);
-    console.log(`PASS client_bundle_clean (${files.length} dist files scanned)`);
+    assert.equal(hits, 0, `Found ${hits} bundle reference(s) to removed auth`);
+    console.log(`PASS client_bundle_clean (${files.length} dist files scanned, 0 auth artifacts)`);
   }
 
   console.log('ALL_PHASE6_SECURITY_TESTS_PASSED');

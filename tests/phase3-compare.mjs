@@ -184,7 +184,7 @@ async function directFlashLiteCompare(apiKey) {
 async function serverFlashLiteCompare() {
   const resp = await fetch(`${SERVER_URL}/api/agent/stream`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'IKECodespace' },
     body: JSON.stringify({
       prompt: TEST_PROMPT,
       projectFiles: Array.from(VIRTUAL_FILES.values()),
@@ -249,7 +249,10 @@ async function serverFlashLiteCompare() {
     const tResp = await fetch(`${SERVER_URL}/api/tasks/${encodeURIComponent(taskId)}`).catch(() => null);
     if (tResp?.ok) persistedTask = await tResp.json();
     // Clean up temporary probe task immediately so no test artifacts remain in .data/tasks.json
-    await fetch(`${SERVER_URL}/api/tasks/${encodeURIComponent(taskId)}`, { method: 'DELETE' }).catch(() => null);
+    await fetch(`${SERVER_URL}/api/tasks/${encodeURIComponent(taskId)}`, {
+      method: 'DELETE',
+      headers: { 'X-Requested-With': 'IKECodespace' },
+    }).catch(() => null);
   }
 
   const finalText = String(donePayload?.text ?? '');

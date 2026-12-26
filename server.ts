@@ -37,17 +37,8 @@ import { consumeGeminiInteractionStream } from './src/utils/geminiStream.ts';
 import { type UnknownWriteIntentRecord } from './src/utils/journalTypes.ts';
 import { DurableStoreError, TursoJournal } from './src/utils/tursoJournal.ts';
 import {
-  clearSessionCookie,
-  constantTimeTokenMatch,
-  createGlobalFailedAttemptLimiter,
-  createSignedSessionToken,
-  getConfiguredAccessToken,
-  LOGIN_MAX_FAILED_ATTEMPTS,
-  LOGIN_WINDOW_MS,
-  requireAppAccess,
+  requireWriteOriginAndHeader,
   safePublicFetch,
-  setSessionCookie,
-  verifyCsrfRequest,
 } from './src/utils/accessControl.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -3391,63 +3382,11 @@ function extractModelOutputText(steps: Array<Record<string, unknown>>): string {
 const app = express();
 app.use(express.json({ limit: '25mb' }));
 
-// Global failed-login limiter (never blocks a request carrying the valid APP_ACCESS_TOKEN).
-const loginFailedLimiter = createGlobalFailedAttemptLimiter({
-  maxHits: LOGIN_MAX_FAILED_ATTEMPTS,
-  windowMs: LOGIN_WINDOW_MS,
-});
-
-// Require APP_ACCESS_TOKEN (constant-time) on every /api route except GET /api/health.
-app.use('/api', requireAppAccess);
+// Enforce Origin and X-Requested-With checks on all /api write routes.
+app.use('/api', requireWriteOriginAndHeader);
 
 app.get('/api/health', (_req: Request, res: Response) => {
   res.json({ ok: true, defaultModel: DEFAULT_MODEL_NAME });
-});
-
-app.get('/api/auth/session', (_req: Request, res: Response) => {
-  res.json({ authenticated: true });
-});
-
-app.post('/api/auth/login', (req: Request, res: Response) => {
-  const tokenCfg = getConfiguredAccessToken();
-  if (!tokenCfg.ok) {
-    res.status(503).json({ error: tokenCfg.reason, code: 'ACCESS_TOKEN_NOT_CONFIGURED' });
-    return;
-  }
-
-  const csrf = verifyCsrfRequest(req);
-  if (!csrf.ok) {
-    res.status(403).json({ error: `CSRF check failed: ${csrf.reason}`, code: 'CSRF_CHECK_FAILED' });
-    return;
-  }
-
-  const candidate = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
-  if (candidate && constantTimeTokenMatch(candidate, tokenCfg.token)) {
-    loginFailedLimiter.reset();
-    const sessionToken = createSignedSessionToken();
-    setSessionCookie(res, sessionToken);
-    res.json({ ok: true, authenticated: true });
-    return;
-  }
-
-  const failCheck = loginFailedLimiter.check();
-  if (!failCheck.allowed) {
-    res.setHeader('Retry-After', String(failCheck.retryAfterSec));
-    res.status(429).json({
-      error: 'Too many failed login attempts. Please wait and try again.',
-      code: 'RATE_LIMITED',
-      retryAfterSec: failCheck.retryAfterSec,
-    });
-    return;
-  }
-
-  loginFailedLimiter.record();
-  res.status(401).json({ error: 'Invalid access token.', code: 'AUTH_INVALID' });
-});
-
-app.post('/api/auth/logout', (_req: Request, res: Response) => {
-  clearSessionCookie(res);
-  res.json({ ok: true });
 });
 
 app.get('/api/models/availability', (_req: Request, res: Response) => {
@@ -5823,6 +5762,11 @@ async function startServer(): Promise<void> {
       `[turso] Durable store unavailable at startup (writes will return HTTP 503): ${err instanceof Error ? err.message : String(err)}`,
     );
   }
+  // Return JSON 404 for any unmatched /api route instead of falling through to SPA HTML.
+  app.use('/api', (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'Not found' });
+  });
+
   const isProd = process.env.NODE_ENV === 'production';
 
   if (isProd) {

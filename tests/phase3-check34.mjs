@@ -182,7 +182,7 @@ async function runServerWithDebugRaw() {
 
   const resp = await fetch(`${SERVER_URL}/api/agent/stream`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'IKECodespace' },
     body: JSON.stringify(requestBody),
     signal: AbortSignal.timeout(TIMEOUT_MS + 10_000),
   });
@@ -237,7 +237,10 @@ async function runServerWithDebugRaw() {
   }
 
   if (taskId) {
-    await fetch(`${SERVER_URL}/api/tasks/${encodeURIComponent(taskId)}`, { method: 'DELETE' }).catch(() => null);
+    await fetch(`${SERVER_URL}/api/tasks/${encodeURIComponent(taskId)}`, {
+      method: 'DELETE',
+      headers: { 'X-Requested-With': 'IKECodespace' },
+    }).catch(() => null);
   }
 
   return {

@@ -134,7 +134,7 @@ function deepDiff(a, b, p = '$', diffs = []) {
 async function runServerOnce(baseUrl) {
   const resp = await fetch(`${baseUrl}/api/agent/stream`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'IKECodespace' },
     body: JSON.stringify({
       prompt: TEST_PROMPT,
       projectFiles: VIRTUAL_FILES,
@@ -185,7 +185,10 @@ async function runServerOnce(baseUrl) {
     }
   }
   if (taskId) {
-    await fetch(`${baseUrl}/api/tasks/${encodeURIComponent(taskId)}`, { method: 'DELETE' }).catch(() => null);
+    await fetch(`${baseUrl}/api/tasks/${encodeURIComponent(taskId)}`, {
+      method: 'DELETE',
+      headers: { 'X-Requested-With': 'IKECodespace' },
+    }).catch(() => null);
   }
   return { taskId, text: doneData?.text ?? null, error: errorData };
 }

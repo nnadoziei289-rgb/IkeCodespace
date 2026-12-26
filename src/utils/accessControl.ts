@@ -1,115 +1,15 @@
-import crypto from 'node:crypto';
 import dns from 'node:dns';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import type { Request, Response, NextFunction } from 'express';
 
-export const SESSION_COOKIE_NAME = 'ike_session';
-export const MIN_ACCESS_TOKEN_LENGTH = 32;
-export const SESSION_TTL_SECONDS = 24 * 60 * 60; // 24 hours
 export const CSRF_HEADER_NAME = 'x-requested-with';
 export const CSRF_HEADER_VALUE = 'IKECodespace';
 
 export const DEFAULT_FETCH_TIMEOUT_MS = 8_000;
 export const DEFAULT_FETCH_MAX_BYTES = 256 * 1024; // 256 KiB
 export const DEFAULT_MAX_REDIRECTS = 3;
-
-export const LOGIN_MAX_FAILED_ATTEMPTS = 5;
-export const LOGIN_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
-
-const EPHEMERAL_FALLBACK_KEY = crypto.randomBytes(32);
-
-export function getConfiguredAccessToken(): { ok: true; token: string } | { ok: false; reason: string } {
-  const raw = process.env.APP_ACCESS_TOKEN?.trim() ?? '';
-  if (!raw) {
-    return {
-      ok: false,
-      reason: 'APP_ACCESS_TOKEN is not configured. Access is denied (fail closed).',
-    };
-  }
-  if (raw.length < MIN_ACCESS_TOKEN_LENGTH) {
-    return {
-      ok: false,
-      reason: `APP_ACCESS_TOKEN must be at least ${MIN_ACCESS_TOKEN_LENGTH} characters. Access is denied (fail closed).`,
-    };
-  }
-  return { ok: true, token: raw };
-}
-
-export function constantTimeTokenMatch(provided: string, expected: string): boolean {
-  const a = crypto.createHash('sha256').update(String(provided), 'utf8').digest();
-  const b = crypto.createHash('sha256').update(String(expected), 'utf8').digest();
-  return crypto.timingSafeEqual(a, b);
-}
-
-function getSessionSigningKey(): Buffer {
-  const explicit = process.env.SESSION_SIGNING_KEY?.trim();
-  if (explicit && explicit.length >= 16) {
-    return crypto.createHash('sha256').update(explicit, 'utf8').digest();
-  }
-  const tokenRes = getConfiguredAccessToken();
-  if (tokenRes.ok) {
-    return crypto.createHash('sha256').update(`ike-session-v1:${tokenRes.token}`, 'utf8').digest();
-  }
-  return EPHEMERAL_FALLBACK_KEY;
-}
-
-export function createSignedSessionToken(nowMs = Date.now()): string {
-  const nonce = crypto.randomBytes(16).toString('base64url');
-  const expMs = nowMs + SESSION_TTL_SECONDS * 1000;
-  const payload = `${nonce}.${expMs}`;
-  const sig = crypto.createHmac('sha256', getSessionSigningKey()).update(payload).digest('base64url');
-  return `${payload}.${sig}`;
-}
-
-export function verifySignedSessionToken(token: string | undefined, nowMs = Date.now()): boolean {
-  if (!token) return false;
-  const parts = token.split('.');
-  if (parts.length !== 3) return false;
-  const [nonce, expStr, sig] = parts;
-  if (!nonce || !expStr || !sig || !/^\d+$/.test(expStr)) return false;
-  const expMs = Number(expStr);
-  if (!Number.isFinite(expMs) || expMs <= nowMs) return false;
-
-  const payload = `${nonce}.${expStr}`;
-  const expectedSig = crypto.createHmac('sha256', getSessionSigningKey()).update(payload).digest('base64url');
-  const a = Buffer.from(sig, 'utf8');
-  const b = Buffer.from(expectedSig, 'utf8');
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
-}
-
-export function parseCookies(cookieHeader: string | undefined): Record<string, string> {
-  const out: Record<string, string> = {};
-  if (!cookieHeader) return out;
-  for (const part of cookieHeader.split(';')) {
-    const idx = part.indexOf('=');
-    if (idx <= 0) continue;
-    const key = part.slice(0, idx).trim();
-    const rawVal = part.slice(idx + 1).trim();
-    try {
-      out[key] = decodeURIComponent(rawVal);
-    } catch {
-      out[key] = rawVal;
-    }
-  }
-  return out;
-}
-
-export function setSessionCookie(res: Response, sessionToken: string): void {
-  res.setHeader(
-    'Set-Cookie',
-    `${SESSION_COOKIE_NAME}=${encodeURIComponent(sessionToken)}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${SESSION_TTL_SECONDS}`,
-  );
-}
-
-export function clearSessionCookie(res: Response): void {
-  res.setHeader(
-    'Set-Cookie',
-    `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=0`,
-  );
-}
 
 function getExpectedHost(req: Request): string {
   const xfh = req.headers['x-forwarded-host'];
@@ -146,97 +46,24 @@ export function verifyCsrfRequest(req: Request): { ok: true } | { ok: false; rea
   return { ok: true };
 }
 
-export interface GlobalFailedAttemptLimiter {
-  check(nowMs?: number): { allowed: boolean; remaining: number; retryAfterSec: number };
-  record(nowMs?: number): void;
-  reset(): void;
-}
-
-export function createGlobalFailedAttemptLimiter(opts: {
-  maxHits: number;
-  windowMs: number;
-}): GlobalFailedAttemptLimiter {
-  let failures: number[] = [];
-
-  const prune = (nowMs: number): void => {
-    const cutoff = nowMs - opts.windowMs;
-    failures = failures.filter((ts) => ts > cutoff);
-  };
-
-  return {
-    check(nowMs = Date.now()) {
-      prune(nowMs);
-      if (failures.length >= opts.maxHits) {
-        const oldest = failures[0];
-        const retryAfterSec = Math.max(1, Math.ceil((oldest + opts.windowMs - nowMs) / 1000));
-        return { allowed: false, remaining: 0, retryAfterSec };
-      }
-      return { allowed: true, remaining: opts.maxHits - failures.length, retryAfterSec: 0 };
-    },
-    record(nowMs = Date.now()) {
-      prune(nowMs);
-      failures.push(nowMs);
-    },
-    reset() {
-      failures = [];
-    },
-  };
-}
-
 export function isWriteMethod(method: string): boolean {
   const upper = method.toUpperCase();
   return upper === 'POST' || upper === 'PUT' || upper === 'PATCH' || upper === 'DELETE';
 }
 
-export function requireAppAccess(req: Request, res: Response, next: NextFunction): void {
-  // Health endpoint is the sole unauthenticated /api route.
-  if (req.path === '/health' && req.method.toUpperCase() === 'GET') {
+export function requireWriteOriginAndHeader(req: Request, res: Response, next: NextFunction): void {
+  if (!isWriteMethod(req.method)) {
     next();
     return;
   }
 
-  // Login route enforces its own fail-closed check, CSRF check, and rate limiter.
-  if (req.path === '/auth/login' && req.method.toUpperCase() === 'POST') {
-    next();
+  const csrf = verifyCsrfRequest(req);
+  if (!csrf.ok) {
+    res.status(403).json({ error: `CSRF check failed: ${csrf.reason}`, code: 'CSRF_CHECK_FAILED' });
     return;
   }
 
-  const tokenCfg = getConfiguredAccessToken();
-  if (!tokenCfg.ok) {
-    res.status(503).json({ error: tokenCfg.reason, code: 'ACCESS_TOKEN_NOT_CONFIGURED' });
-    return;
-  }
-
-  // 1) Bearer header (server/CLI callers; immune to CSRF).
-  const authHeader = req.headers.authorization;
-  if (typeof authHeader === 'string' && authHeader.toLowerCase().startsWith('bearer ')) {
-    const candidate = authHeader.slice(7).trim();
-    if (candidate && constantTimeTokenMatch(candidate, tokenCfg.token)) {
-      (req as Request & { authMethod?: 'bearer' | 'cookie' }).authMethod = 'bearer';
-      next();
-      return;
-    }
-    res.status(401).json({ error: 'Invalid access token.', code: 'AUTH_INVALID' });
-    return;
-  }
-
-  // 2) Signed HttpOnly session cookie (browser UI; enforces CSRF on writes).
-  const cookies = parseCookies(req.headers.cookie);
-  const sessionToken = cookies[SESSION_COOKIE_NAME];
-  if (sessionToken && verifySignedSessionToken(sessionToken)) {
-    if (isWriteMethod(req.method)) {
-      const csrf = verifyCsrfRequest(req);
-      if (!csrf.ok) {
-        res.status(403).json({ error: `CSRF check failed: ${csrf.reason}`, code: 'CSRF_CHECK_FAILED' });
-        return;
-      }
-    }
-    (req as Request & { authMethod?: 'bearer' | 'cookie' }).authMethod = 'cookie';
-    next();
-    return;
-  }
-
-  res.status(401).json({ error: 'Authentication required.', code: 'AUTH_REQUIRED' });
+  next();
 }
 
 // ============================================================================

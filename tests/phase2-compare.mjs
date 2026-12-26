@@ -165,7 +165,7 @@ async function runServerPathMultiRound() {
 
   const resp = await fetch(`${SERVER_URL}/api/agent/stream`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'IKECodespace' },
     body: JSON.stringify(requestBody),
     signal: AbortSignal.timeout(90_000),
   });
