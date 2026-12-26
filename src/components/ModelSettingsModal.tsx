@@ -8,7 +8,6 @@ import type {
   ModelConfig,
   ModelDiscoveryResponse,
   ModelRoutingStatusResponse,
-  SyncState,
   ThinkingLevel,
   UsageQuotaConfig,
   UsageRecord,
@@ -22,6 +21,7 @@ import {
   formatTokenCount,
   MODEL_PRESETS,
 } from '../utils/workspace';
+import { apiFetch } from '../utils/apiFetch';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface ModelSettingsModalProps {
@@ -29,12 +29,8 @@ interface ModelSettingsModalProps {
   theme: 'light' | 'dark';
   usageRecords?: UsageRecord[];
   quotaConfig?: UsageQuotaConfig;
-  syncState?: SyncState;
   onThemeChange: (next: 'light' | 'dark') => void;
   onQuotaConfigChange?: (next: UsageQuotaConfig) => void;
-  onSyncCreate?: () => Promise<void>;
-  onSyncPush?: (code: string) => Promise<void>;
-  onSyncPull?: (code: string) => Promise<void>;
   onExportBundle: () => void;
   onImportBundleClick: () => void;
   onSave: (next: ModelConfig) => void;
@@ -55,12 +51,8 @@ export function ModelSettingsModal({
   theme,
   usageRecords = [],
   quotaConfig = DEFAULT_QUOTA_CONFIG,
-  syncState = { code: '', autoSync: false },
   onThemeChange,
   onQuotaConfigChange,
-  onSyncCreate,
-  onSyncPush,
-  onSyncPull,
   onExportBundle,
   onImportBundleClick,
   onSave,
@@ -89,17 +81,11 @@ export function ModelSettingsModal({
     MODEL_PRESETS.some((p) => p.id === config.id) ? '' : config.id,
   );
   const [customMode, setCustomMode] = useState<EngineMode>(config.mode);
-  const [syncCodeInput, setSyncCodeInput] = useState(syncState.code);
-  const [syncBusy, setSyncBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (syncState.code) setSyncCodeInput(syncState.code);
-  }, [syncState.code]);
-
-  useEffect(() => {
     let active = true;
-    fetch('/api/models/routing-status')
+    apiFetch('/api/models/routing-status')
       .then((r) => (r.ok ? r.json() : null))
       .then((data: ModelRoutingStatusResponse | null) => {
         if (!active || !data) return;
@@ -116,13 +102,13 @@ export function ModelSettingsModal({
     setVerifyBusy(true);
     setVerifyError(null);
     try {
-      const resp = await fetch('/api/models/verify', {
+      const resp = await apiFetch('/api/models/verify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({}),
       });
       if (!resp.ok) throw new Error(`Verification failed (HTTP ${resp.status}).`);
-      const statusResp = await fetch('/api/models/routing-status');
+      const statusResp = await apiFetch('/api/models/routing-status');
       if (statusResp.ok) {
         const statusData = (await statusResp.json()) as ModelRoutingStatusResponse;
         setRoutingModels(Array.isArray(statusData.models) ? statusData.models : []);
@@ -150,7 +136,7 @@ export function ModelSettingsModal({
     setDiscoverBusy(true);
     setDiscoverError(null);
     try {
-      const resp = await fetch(`/api/models/discover${refresh ? '?refresh=1' : ''}`);
+      const resp = await apiFetch(`/api/models/discover${refresh ? '?refresh=1' : ''}`);
       if (!resp.ok) {
         throw new Error(`Discovery failed (HTTP ${resp.status}).`);
       }
@@ -794,84 +780,6 @@ export function ModelSettingsModal({
                 </label>
               </div>
             )}
-          </div>
-
-          <div className="pt-4 border-t border-hairline space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex flex-col">
-                <span className="text-sm text-text">Remote & PC sync</span>
-                <span className="text-xs text-muted">
-                  Share a pairing code to push or pull your workspace snapshot across devices
-                </span>
-              </div>
-              {syncState.lastSyncedAt && (
-                <span className="text-[11px] font-mono text-muted shrink-0">
-                  {formatRelativeTime(syncState.lastSyncedAt)}
-                </span>
-              )}
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <input
-                type="text"
-                value={syncCodeInput}
-                onChange={(e) => setSyncCodeInput(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12))}
-                placeholder="Sync code (e.g. A1B2C3D4)"
-                className="flex-1 min-w-[150px] h-8 px-2.5 rounded-md bg-canvas border border-hairline font-mono text-xs text-text placeholder:text-muted focus:outline-none focus:border-focus-ring"
-              />
-              {onSyncCreate && (
-                <button
-                  type="button"
-                  disabled={syncBusy}
-                  onClick={async () => {
-                    setSyncBusy(true);
-                    try {
-                      await onSyncCreate();
-                    } finally {
-                      setSyncBusy(false);
-                    }
-                  }}
-                  className="h-8 px-2.5 rounded-md bg-raised border border-hairline text-xs font-medium text-text hover:border-muted disabled:opacity-50 cursor-pointer"
-                >
-                  New code
-                </button>
-              )}
-              {onSyncPush && (
-                <button
-                  type="button"
-                  disabled={syncBusy || syncCodeInput.length < 6}
-                  onClick={async () => {
-                    setSyncBusy(true);
-                    try {
-                      await onSyncPush(syncCodeInput);
-                    } finally {
-                      setSyncBusy(false);
-                    }
-                  }}
-                  className="h-8 px-2.5 rounded-md bg-raised border border-hairline text-xs font-medium text-text hover:border-muted disabled:opacity-50 inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <Upload className="w-3 h-3" />
-                  <span>Push</span>
-                </button>
-              )}
-              {onSyncPull && (
-                <button
-                  type="button"
-                  disabled={syncBusy || syncCodeInput.length < 6}
-                  onClick={async () => {
-                    setSyncBusy(true);
-                    try {
-                      await onSyncPull(syncCodeInput);
-                    } finally {
-                      setSyncBusy(false);
-                    }
-                  }}
-                  className="h-8 px-2.5 rounded-md bg-primary text-on-primary text-xs font-medium hover:opacity-90 disabled:opacity-50 inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <RefreshCw className="w-3 h-3" />
-                  <span>Pull</span>
-                </button>
-              )}
-            </div>
           </div>
 
           <div className="pt-4 border-t border-hairline flex items-center justify-between gap-4">

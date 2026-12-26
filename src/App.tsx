@@ -27,6 +27,7 @@ import {
   type KeyboardEvent,
 } from 'react';
 import { AgentsView } from './components/AgentsView';
+import { apiFetch } from './utils/apiFetch';
 import { ChatComposerPlusMenu } from './components/ChatComposerPlusMenu';
 import { CodeEditorPane } from './components/CodeEditorPane';
 import { CodingSpaceView } from './components/CodingSpaceView';
@@ -49,7 +50,6 @@ import type {
   PersonaPreset,
   ProjectFile,
   SavedDiffRecord,
-  SyncState,
   TaskStatus,
   UsageQuotaConfig,
   UsageRecord,
@@ -100,7 +100,6 @@ import {
   loadStoredRuns,
   loadStoredSkills,
   loadStoredSubAgents,
-  loadStoredSyncState,
   loadStoredTheme,
   loadStoredToolLinks,
   parseWorkspaceBundle,
@@ -116,7 +115,6 @@ import {
   saveStoredRuns,
   saveStoredSkills,
   saveStoredSubAgents,
-  saveStoredSyncState,
   saveStoredTheme,
   saveStoredToolLinks,
 } from './utils/workspace';
@@ -179,7 +177,6 @@ export default function App() {
     loadStoredQuotaConfig(),
   );
   const [savedDiffs, setSavedDiffs] = useState<SavedDiffRecord[]>([]);
-  const [syncState, setSyncState] = useState<SyncState>(() => loadStoredSyncState());
   const [dynamicMcpRouting, setDynamicMcpRouting] = useState<boolean>(() =>
     loadDynamicMcpRouting(),
   );
@@ -313,9 +310,6 @@ export default function App() {
   useEffect(() => {
     saveStoredQuotaConfig(quotaConfig);
   }, [quotaConfig]);
-  useEffect(() => {
-    saveStoredSyncState(syncState);
-  }, [syncState]);
   useEffect(() => {
     saveDynamicMcpRouting(dynamicMcpRouting);
   }, [dynamicMcpRouting]);
@@ -860,7 +854,7 @@ export default function App() {
           };
 
       try {
-        const res = await fetch('/api/agent/stream', {
+        const res = await apiFetch('/api/agent/stream', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal: controller.signal,
@@ -1155,45 +1149,6 @@ export default function App() {
     setToolLinks((prev) => prev.filter((l) => l.id !== id));
   }, []);
 
-  const buildSyncSnapshot = useCallback(
-    () => ({
-      version: 6,
-      exportedAt: new Date().toISOString(),
-      runs,
-      artifacts,
-      projectFiles,
-      codingFiles,
-      codingRuns,
-      toolLinks,
-      skills,
-      subAgents,
-      personas,
-      connectors,
-      modelConfig,
-      savedDiffs,
-      usageRecords,
-      quotaConfig,
-      dynamicMcpRouting,
-    }),
-    [
-      artifacts,
-      codingFiles,
-      codingRuns,
-      connectors,
-      dynamicMcpRouting,
-      modelConfig,
-      personas,
-      projectFiles,
-      quotaConfig,
-      runs,
-      savedDiffs,
-      skills,
-      subAgents,
-      toolLinks,
-      usageRecords,
-    ],
-  );
-
   const applyImportedSnapshot = useCallback(
     (bundle: ReturnType<typeof parseWorkspaceBundle>) => {
       if (bundle.runs.length > 0) setRuns(bundle.runs);
@@ -1234,85 +1189,6 @@ export default function App() {
       }
     },
     [],
-  );
-
-  const handleSyncCreate = useCallback(async () => {
-    try {
-      const res = await fetch('/api/sync/create', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ snapshot: buildSyncSnapshot() }),
-      });
-      const data = (await res.json()) as { code?: string; updatedAt?: string; error?: string };
-      if (!res.ok || !data.code) throw new Error(data.error || 'Could not create sync code.');
-      setSyncState((prev) => ({
-        ...prev,
-        code: data.code!,
-        lastSyncedAt: data.updatedAt ?? new Date().toISOString(),
-      }));
-      showToast('ok', `Sync code ${data.code} created.`);
-    } catch (err) {
-      showToast('error', err instanceof Error ? err.message : 'Sync create failed.');
-    }
-  }, [buildSyncSnapshot, showToast]);
-
-  const handleSyncPush = useCallback(
-    async (rawCode: string) => {
-      const code = rawCode.trim().toUpperCase();
-      if (!code) {
-        await handleSyncCreate();
-        return;
-      }
-      try {
-        const res = await fetch(`/api/sync/${encodeURIComponent(code)}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ snapshot: buildSyncSnapshot() }),
-        });
-        const data = (await res.json()) as { code?: string; updatedAt?: string; error?: string };
-        if (!res.ok || !data.code) throw new Error(data.error || 'Sync push failed.');
-        setSyncState((prev) => ({
-          ...prev,
-          code: data.code!,
-          lastSyncedAt: data.updatedAt ?? new Date().toISOString(),
-        }));
-        showToast('ok', `Pushed snapshot to ${data.code}.`);
-      } catch (err) {
-        showToast('error', err instanceof Error ? err.message : 'Sync push failed.');
-      }
-    },
-    [buildSyncSnapshot, handleSyncCreate, showToast],
-  );
-
-  const handleSyncPull = useCallback(
-    async (rawCode: string) => {
-      const code = rawCode.trim().toUpperCase();
-      if (!code) {
-        showToast('error', 'Enter a sync code first.');
-        return;
-      }
-      try {
-        const res = await fetch(`/api/sync/${encodeURIComponent(code)}`);
-        const data = (await res.json()) as {
-          code?: string;
-          updatedAt?: string;
-          snapshot?: unknown;
-          error?: string;
-        };
-        if (!res.ok || !data.snapshot) throw new Error(data.error || 'Sync pull failed.');
-        const bundle = parseWorkspaceBundle(JSON.stringify(data.snapshot));
-        applyImportedSnapshot(bundle);
-        setSyncState((prev) => ({
-          ...prev,
-          code: data.code ?? code,
-          lastSyncedAt: data.updatedAt ?? new Date().toISOString(),
-        }));
-        showToast('ok', `Pulled snapshot from ${data.code ?? code}.`);
-      } catch (err) {
-        showToast('error', err instanceof Error ? err.message : 'Sync pull failed.');
-      }
-    },
-    [applyImportedSnapshot, showToast],
   );
 
   const handleExportBundle = () => {
@@ -2144,12 +2020,8 @@ export default function App() {
           theme={theme}
           usageRecords={usageRecords}
           quotaConfig={quotaConfig}
-          syncState={syncState}
           onThemeChange={setTheme}
           onQuotaConfigChange={setQuotaConfig}
-          onSyncCreate={handleSyncCreate}
-          onSyncPush={handleSyncPush}
-          onSyncPull={handleSyncPull}
           onExportBundle={handleExportBundle}
           onImportBundleClick={() => importInputRef.current?.click()}
           onSave={(next) => {

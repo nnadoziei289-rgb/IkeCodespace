@@ -36,6 +36,19 @@ import {
 import { consumeGeminiInteractionStream } from './src/utils/geminiStream.ts';
 import { type UnknownWriteIntentRecord } from './src/utils/journalTypes.ts';
 import { DurableStoreError, TursoJournal } from './src/utils/tursoJournal.ts';
+import {
+  clearSessionCookie,
+  constantTimeTokenMatch,
+  createGlobalFailedAttemptLimiter,
+  createSignedSessionToken,
+  getConfiguredAccessToken,
+  LOGIN_MAX_FAILED_ATTEMPTS,
+  LOGIN_WINDOW_MS,
+  requireAppAccess,
+  safePublicFetch,
+  setSessionCookie,
+  verifyCsrfRequest,
+} from './src/utils/accessControl.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -55,9 +68,6 @@ const MAX_PROJECT_FILES = 150;
 const MAX_FILE_CHARS = 250_000;
 const MAX_RESEARCHER_CHARS = 5600;
 const MAX_REVIEW_REJECT_LOOPS = 2;
-const MAX_SYNC_BYTES = 15 * 1024 * 1024;
-const SYNC_CODE_RE = /^[A-Z0-9]{6,12}$/;
-const SYNC_DIR = path.resolve(__dirname, '.data', 'sync');
 const SUBAGENT_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 const ALLOWED_SUBAGENT_PERMS = new Set<string>([
   'project_read',
@@ -296,36 +306,6 @@ function extractDomain(url?: string): string | undefined {
   }
 }
 
-function isSafePublicUrl(rawUrl: string): URL {
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl);
-  } catch {
-    throw new Error('Invalid URL format.');
-  }
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    throw new Error('Only http and https URLs are allowed.');
-  }
-  const host = parsed.hostname.toLowerCase();
-  if (
-    host === 'localhost' ||
-    host === '0.0.0.0' ||
-    host === '::1' ||
-    host === '[::1]' ||
-    host.endsWith('.local') ||
-    host.endsWith('.internal') ||
-    host === 'metadata.google.internal' ||
-    /^127\./.test(host) ||
-    /^10\./.test(host) ||
-    /^192\.168\./.test(host) ||
-    /^169\.254\./.test(host) ||
-    /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
-  ) {
-    throw new Error('Private, loopback, and metadata addresses are blocked.');
-  }
-  return parsed;
-}
-
 function stripHtmlBasic(html?: string): string | undefined {
   if (!html) return undefined;
   return html
@@ -390,7 +370,7 @@ async function fetchHackerNewsStories(
   return items.filter((item): item is HNStoryResponse => item !== null);
 }
 
-const GITHUB_SEGMENT_RE = /^[a-zA-Z0-9._-]+$/;
+const GITHUB_SEGMENT_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/;
 const TEXT_FILE_EXT_RE = /\.(html?|css|scss|js|mjs|cjs|jsx|ts|tsx|json|md|txt|py|sql|ya?ml|toml|svg|xml|sh|env\.example)$/i;
 
 async function fetchGitHubPublicRepo(
@@ -407,7 +387,12 @@ async function fetchGitHubPublicRepo(
 }> {
   const owner = ownerRaw.trim();
   const repo = repoRaw.trim().replace(/\.git$/i, '');
-  if (!GITHUB_SEGMENT_RE.test(owner) || !GITHUB_SEGMENT_RE.test(repo)) {
+  if (
+    !GITHUB_SEGMENT_RE.test(owner) ||
+    !GITHUB_SEGMENT_RE.test(repo) ||
+    owner.includes('..') ||
+    repo.includes('..')
+  ) {
     throw new Error('Invalid GitHub owner or repository name.');
   }
 
@@ -416,9 +401,13 @@ async function fetchGitHubPublicRepo(
     'User-Agent': 'IKECodespace/1.0',
   };
 
-  const metaRes = await fetch(`https://api.github.com/repos/${owner}/${repo}`, {
+  const metaRes = await safePublicFetch(`https://api.github.com/repos/${owner}/${repo}`, {
     headers,
-    signal: AbortSignal.timeout(10000),
+    allowedHosts: ['api.github.com'],
+    requireHttps: true,
+    timeoutMs: 10_000,
+    maxBytes: 512 * 1024,
+    maxRedirects: 2,
   });
   if (!metaRes.ok) {
     throw new Error(
@@ -427,7 +416,7 @@ async function fetchGitHubPublicRepo(
         : `GitHub API returned HTTP ${metaRes.status}.`,
     );
   }
-  const meta = (await metaRes.json()) as {
+  const meta = JSON.parse(metaRes.body) as {
     full_name?: string;
     description?: string | null;
     stargazers_count?: number;
@@ -441,14 +430,18 @@ async function fetchGitHubPublicRepo(
     ? `https://api.github.com/repos/${owner}/${repo}/contents/${encodeURIComponent(cleanSubdir).replace(/%2F/g, '/')}?ref=${encodeURIComponent(branch)}`
     : `https://api.github.com/repos/${owner}/${repo}/contents?ref=${encodeURIComponent(branch)}`;
 
-  const listRes = await fetch(contentsUrl, {
+  const listRes = await safePublicFetch(contentsUrl, {
     headers,
-    signal: AbortSignal.timeout(10000),
+    allowedHosts: ['api.github.com'],
+    requireHttps: true,
+    timeoutMs: 10_000,
+    maxBytes: 512 * 1024,
+    maxRedirects: 2,
   });
   if (!listRes.ok) {
     throw new Error(`Could not list repository files (HTTP ${listRes.status}).`);
   }
-  const entries = (await listRes.json()) as Array<{
+  const entries = JSON.parse(listRes.body) as Array<{
     name: string;
     path: string;
     type: string;
@@ -473,12 +466,16 @@ async function fetchGitHubPublicRepo(
   const files: Array<{ path: string; content: string; language: string }> = [];
   for (const entry of candidates) {
     try {
-      const fRes = await fetch(entry.download_url!, {
+      const fRes = await safePublicFetch(entry.download_url!, {
         headers: { 'User-Agent': 'IKECodespace/1.0' },
-        signal: AbortSignal.timeout(8000),
+        allowedHosts: ['raw.githubusercontent.com'],
+        requireHttps: true,
+        timeoutMs: 8_000,
+        maxBytes: 128 * 1024,
+        maxRedirects: 2,
       });
       if (!fRes.ok) continue;
-      const content = await fRes.text();
+      const content = fRes.body;
       const safePath = sanitizeProjectPath(`repos/${repo}/${entry.path}`);
       files.push({
         path: safePath,
@@ -486,6 +483,7 @@ async function fetchGitHubPublicRepo(
         language: detectLanguage(safePath),
       });
     } catch {
+      // skip blocked or failed file
     }
   }
 
@@ -2775,22 +2773,21 @@ async function executeWorkspaceTool(params: {
     const joined = suffix
       ? `${conn.endpointUrl.replace(/\/+$/, '')}/${suffix.replace(/^\/+/, '')}`
       : conn.endpointUrl;
-    const safeUrl = isSafePublicUrl(joined);
-    const upstream = await fetch(safeUrl.toString(), {
-      method: 'GET',
+    const upstream = await safePublicFetch(joined, {
       headers: {
         Accept: 'application/json, text/plain;q=0.9',
         'User-Agent': 'IKECodespace/1.0',
       },
-      signal: AbortSignal.timeout(8000),
+      timeoutMs: 8_000,
+      maxBytes: 256 * 1024,
+      maxRedirects: 3,
     });
-    const bodyText = await upstream.text();
     return {
       output: {
         ok: upstream.ok,
         status: upstream.status,
         connector: conn.name,
-        dataPreview: bodyText.slice(0, 4000),
+        dataPreview: upstream.body.slice(0, 4000),
       },
       modifiedFiles,
       createdArtifacts,
@@ -3394,17 +3391,63 @@ function extractModelOutputText(steps: Array<Record<string, unknown>>): string {
 const app = express();
 app.use(express.json({ limit: '25mb' }));
 
-function resolveSyncFilePath(rawCode: string): { code: string; filePath: string } | null {
-  const code = rawCode.trim().toUpperCase();
-  if (!SYNC_CODE_RE.test(code)) return null;
-  fs.mkdirSync(SYNC_DIR, { recursive: true });
-  const filePath = path.resolve(SYNC_DIR, `${code}.json`);
-  if (!filePath.startsWith(SYNC_DIR + path.sep)) return null;
-  return { code, filePath };
-}
+// Global failed-login limiter (never blocks a request carrying the valid APP_ACCESS_TOKEN).
+const loginFailedLimiter = createGlobalFailedAttemptLimiter({
+  maxHits: LOGIN_MAX_FAILED_ATTEMPTS,
+  windowMs: LOGIN_WINDOW_MS,
+});
+
+// Require APP_ACCESS_TOKEN (constant-time) on every /api route except GET /api/health.
+app.use('/api', requireAppAccess);
 
 app.get('/api/health', (_req: Request, res: Response) => {
   res.json({ ok: true, defaultModel: DEFAULT_MODEL_NAME });
+});
+
+app.get('/api/auth/session', (_req: Request, res: Response) => {
+  res.json({ authenticated: true });
+});
+
+app.post('/api/auth/login', (req: Request, res: Response) => {
+  const tokenCfg = getConfiguredAccessToken();
+  if (!tokenCfg.ok) {
+    res.status(503).json({ error: tokenCfg.reason, code: 'ACCESS_TOKEN_NOT_CONFIGURED' });
+    return;
+  }
+
+  const csrf = verifyCsrfRequest(req);
+  if (!csrf.ok) {
+    res.status(403).json({ error: `CSRF check failed: ${csrf.reason}`, code: 'CSRF_CHECK_FAILED' });
+    return;
+  }
+
+  const candidate = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+  if (candidate && constantTimeTokenMatch(candidate, tokenCfg.token)) {
+    loginFailedLimiter.reset();
+    const sessionToken = createSignedSessionToken();
+    setSessionCookie(res, sessionToken);
+    res.json({ ok: true, authenticated: true });
+    return;
+  }
+
+  const failCheck = loginFailedLimiter.check();
+  if (!failCheck.allowed) {
+    res.setHeader('Retry-After', String(failCheck.retryAfterSec));
+    res.status(429).json({
+      error: 'Too many failed login attempts. Please wait and try again.',
+      code: 'RATE_LIMITED',
+      retryAfterSec: failCheck.retryAfterSec,
+    });
+    return;
+  }
+
+  loginFailedLimiter.record();
+  res.status(401).json({ error: 'Invalid access token.', code: 'AUTH_INVALID' });
+});
+
+app.post('/api/auth/logout', (_req: Request, res: Response) => {
+  clearSessionCookie(res);
+  res.json({ ok: true });
 });
 
 app.get('/api/models/availability', (_req: Request, res: Response) => {
@@ -4072,84 +4115,6 @@ app.get('/api/tasks/:id/journal', async (req: Request, res: Response) => {
   }
 });
 
-app.post('/api/sync/create', (req: Request, res: Response) => {
-  try {
-    const snapshot = req.body?.snapshot;
-    if (!snapshot || typeof snapshot !== 'object') {
-      res.status(400).json({ error: 'Snapshot payload required.' });
-      return;
-    }
-    const serialized = JSON.stringify(snapshot);
-    if (serialized.length > MAX_SYNC_BYTES) {
-      res.status(413).json({ error: 'Snapshot exceeds 15 MB limit.' });
-      return;
-    }
-    const code = crypto.randomBytes(4).toString('hex').toUpperCase();
-    const resolved = resolveSyncFilePath(code);
-    if (!resolved) {
-      res.status(500).json({ error: 'Could not create sync code.' });
-      return;
-    }
-    const updatedAt = new Date().toISOString();
-    fs.writeFileSync(
-      resolved.filePath,
-      JSON.stringify({ code: resolved.code, updatedAt, snapshot }),
-      'utf8',
-    );
-    res.json({ ok: true, code: resolved.code, updatedAt });
-  } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Sync create failed.' });
-  }
-});
-
-app.get('/api/sync/:code', (req: Request, res: Response) => {
-  try {
-    const resolved = resolveSyncFilePath(String(req.params.code ?? ''));
-    if (!resolved) {
-      res.status(400).json({ error: 'Invalid sync code format.' });
-      return;
-    }
-    if (!fs.existsSync(resolved.filePath)) {
-      res.status(404).json({ error: 'Sync snapshot not found.' });
-      return;
-    }
-    const raw = fs.readFileSync(resolved.filePath, 'utf8');
-    const parsed = JSON.parse(raw) as { code: string; updatedAt: string; snapshot: unknown };
-    res.json({ ok: true, code: parsed.code, updatedAt: parsed.updatedAt, snapshot: parsed.snapshot });
-  } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Sync pull failed.' });
-  }
-});
-
-app.put('/api/sync/:code', (req: Request, res: Response) => {
-  try {
-    const resolved = resolveSyncFilePath(String(req.params.code ?? ''));
-    if (!resolved) {
-      res.status(400).json({ error: 'Invalid sync code format.' });
-      return;
-    }
-    const snapshot = req.body?.snapshot;
-    if (!snapshot || typeof snapshot !== 'object') {
-      res.status(400).json({ error: 'Snapshot payload required.' });
-      return;
-    }
-    const serialized = JSON.stringify(snapshot);
-    if (serialized.length > MAX_SYNC_BYTES) {
-      res.status(413).json({ error: 'Snapshot exceeds 15 MB limit.' });
-      return;
-    }
-    const updatedAt = new Date().toISOString();
-    fs.writeFileSync(
-      resolved.filePath,
-      JSON.stringify({ code: resolved.code, updatedAt, snapshot }),
-      'utf8',
-    );
-    res.json({ ok: true, code: resolved.code, updatedAt });
-  } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Sync push failed.' });
-  }
-});
-
 app.get('/api/hacker-news', async (req: Request, res: Response) => {
   try {
     const categoryRaw = typeof req.query.category === 'string' ? req.query.category : 'top';
@@ -4166,8 +4131,12 @@ app.get('/api/hacker-news', async (req: Request, res: Response) => {
 app.post('/api/connectors/github/import', async (req: Request, res: Response) => {
   try {
     const rawTarget = typeof req.body?.repo === 'string' ? req.body.repo.trim() : '';
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(rawTarget) && !/^https:\/\/github\.com\//i.test(rawTarget)) {
+      res.status(400).json({ error: 'Only https://github.com/owner/repo URLs are allowed.' });
+      return;
+    }
     const cleaned = rawTarget
-      .replace(/^https?:\/\/github\.com\//i, '')
+      .replace(/^https:\/\/github\.com\//i, '')
       .replace(/\/+$/, '');
     const parts = cleaned.split('/').filter(Boolean);
     const owner = parts[0] ?? '';
@@ -4184,32 +4153,33 @@ app.post('/api/connectors/github/import', async (req: Request, res: Response) =>
     res.json(result);
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Failed to import GitHub repository.';
-    res.status(502).json({ error: message });
+    const isValidation = /invalid github|not allowed|blocked|only https/i.test(message);
+    res.status(isValidation ? 400 : 502).json({ error: message });
   }
 });
 
 app.post('/api/connectors/http-fetch', async (req: Request, res: Response) => {
   try {
     const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
-    const targetUrl = isSafePublicUrl(rawUrl);
-
     const started = Date.now();
-    const upstream = await fetch(targetUrl.toString(), {
-      method: 'GET',
+    const upstream = await safePublicFetch(rawUrl, {
       headers: {
         Accept: 'application/json, text/plain;q=0.9, */*;q=0.5',
         'User-Agent': 'IKECodespace/1.0',
       },
-      signal: AbortSignal.timeout(8000),
+      timeoutMs: 8_000,
+      maxBytes: 256 * 1024,
+      maxRedirects: 3,
     });
-    const text = await upstream.text();
     const elapsedMs = Date.now() - started;
 
     res.json({
       ok: upstream.ok,
       status: upstream.status,
       elapsedMs,
-      preview: text.slice(0, 1200),
+      bytes: upstream.bytes,
+      redirectsFollowed: upstream.redirectsFollowed,
+      preview: upstream.body.slice(0, 1200),
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Request failed.';

@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { AgentRun, HNFeedCategory, HNStory, WorkspaceArtifact } from '../types';
+import { apiFetch } from '../utils/apiFetch';
 import { blobToBase64, formatRelativeTime } from '../utils/workspace';
 
 interface LiveFeedViewProps {
@@ -62,7 +63,7 @@ export function LiveFeedView({
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`/api/hacker-news?category=${cat}&limit=20`);
+      const res = await apiFetch(`/api/hacker-news?category=${cat}&limit=20`);
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data.error || `Failed to load Hacker News (${res.status})`);
@@ -118,7 +119,7 @@ export function LiveFeedView({
         link: story.url || story.hnUrl,
       }));
 
-      const res = await fetch('/api/pdf/generate', {
+      const res = await apiFetch('/api/pdf/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ filename, title, subtitle, sections }),

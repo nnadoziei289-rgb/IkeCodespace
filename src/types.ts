@@ -407,12 +407,6 @@ export interface VibecodeToolLink {
   category: string;
 }
 
-export interface SyncState {
-  code: string;
-  lastSyncedAt?: string;
-  autoSync: boolean;
-}
-
 export interface WorkspaceExportBundle {
   version: number;
   exportedAt: string;

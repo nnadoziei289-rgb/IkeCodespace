@@ -19,6 +19,7 @@ import type {
   WorkspaceSkill,
   WorkspaceSubAgent,
 } from '../types';
+import { apiFetch } from '../utils/apiFetch';
 
 interface VibecodeToolsPanelProps {
   files: ProjectFile[];
@@ -130,7 +131,7 @@ export function VibecodeToolsPanel({
             : null;
 
       if (targetUrl) {
-        const res = await fetch('/api/connectors/http-fetch', {
+        const res = await apiFetch('/api/connectors/http-fetch', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ url: targetUrl }),
@@ -207,7 +208,7 @@ export function VibecodeToolsPanel({
     setGhLoading(true);
     setGhFeedback(null);
     try {
-      const res = await fetch('/api/connectors/github/import', {
+      const res = await apiFetch('/api/connectors/github/import', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ repo: ghRepo.trim(), subdir: ghSubdir.trim(), limit: 12 }),

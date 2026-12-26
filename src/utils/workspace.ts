@@ -5,7 +5,6 @@ import type {
   PersonaPreset,
   ProjectFile,
   SavedDiffRecord,
-  SyncState,
   UsageQuotaConfig,
   UsageRecord,
   VibecodeToolLink,
@@ -29,7 +28,6 @@ const CODING_FILES_KEY = 'gravity_coding_space_files_v1';
 const CODING_RUNS_KEY = 'gravity_coding_space_runs_v1';
 const TOOL_LINKS_KEY = 'gravity_vibecode_tool_links_v1';
 const QUOTA_CONFIG_KEY = 'gravity_quota_config_v1';
-const SYNC_STATE_KEY = 'gravity_sync_state_v1';
 const DYNAMIC_MCP_KEY = 'gravity_dynamic_mcp_routing_v1';
 
 export function createStarterProjectFiles(): ProjectFile[] {
@@ -842,28 +840,6 @@ export function loadStoredQuotaConfig(): UsageQuotaConfig {
 export function saveStoredQuotaConfig(cfg: UsageQuotaConfig): void {
   try {
     localStorage.setItem(QUOTA_CONFIG_KEY, JSON.stringify(cfg));
-  } catch {
-  }
-}
-
-export function loadStoredSyncState(): SyncState {
-  try {
-    const raw = localStorage.getItem(SYNC_STATE_KEY);
-    if (!raw) return { code: '', autoSync: false };
-    const parsed = JSON.parse(raw) as Partial<SyncState>;
-    return {
-      code: typeof parsed.code === 'string' ? parsed.code.toUpperCase() : '',
-      lastSyncedAt: typeof parsed.lastSyncedAt === 'string' ? parsed.lastSyncedAt : undefined,
-      autoSync: Boolean(parsed.autoSync),
-    };
-  } catch {
-    return { code: '', autoSync: false };
-  }
-}
-
-export function saveStoredSyncState(state: SyncState): void {
-  try {
-    localStorage.setItem(SYNC_STATE_KEY, JSON.stringify(state));
   } catch {
   }
 }

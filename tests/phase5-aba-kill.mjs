@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -6,6 +7,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { createClient } from '@libsql/client';
 import { pathToFileURL } from 'node:url';
+
+const TEST_ACCESS_TOKEN = `p5-aba-test-token-${crypto.randomBytes(24).toString('hex')}`;
+const AUTH_HEADERS = { Authorization: `Bearer ${TEST_ACCESS_TOKEN}` };
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
@@ -68,6 +72,7 @@ async function startChildServer({ port, mockBaseUrl, dbPath, tasksPath }) {
       NODE_ENV: 'development',
       TURSO_DATABASE_URL: `file:${dbPath}`,
       TURSO_AUTH_TOKEN: '',
+      APP_ACCESS_TOKEN: TEST_ACCESS_TOKEN,
       OPENAI_COMPAT_BASE_URL: mockBaseUrl,
       OPENAI_COMPAT_MODEL: 'mock-model',
       OPENAI_COMPAT_API_KEY: 'mock-compat-key',
@@ -82,7 +87,10 @@ async function startChildServer({ port, mockBaseUrl, dbPath, tasksPath }) {
   while (Date.now() < deadline) {
     if (child.exitCode !== null) throw new Error(`Child exited: ${logs.slice(-800)}`);
     try {
-      const r = await fetch(`${baseUrl}/api/journal/status`, { signal: AbortSignal.timeout(1000) });
+      const r = await fetch(`${baseUrl}/api/journal/status`, {
+        headers: AUTH_HEADERS,
+        signal: AbortSignal.timeout(1000),
+      });
       if (r.ok) return { child, baseUrl, pid: child.pid };
     } catch {
       // retry
@@ -214,7 +222,7 @@ async function main() {
     const abortCtrl = new AbortController();
     const inflight = fetch(`${srv.baseUrl}/api/agent/stream`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...AUTH_HEADERS },
       body: JSON.stringify({
         prompt: 'Write A then B then A to aba.txt',
         projectFiles: [],
@@ -250,7 +258,7 @@ async function main() {
 
     const resumeResp = await fetch(`${srv.baseUrl}/api/agent/stream`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...AUTH_HEADERS },
       body: JSON.stringify({
         resumeTaskId: taskId,
         modelConfig: { id: 'local-openai-compat', mode: 'model', autoRouteEnabled: false, freeOnlyRouting: true },
@@ -271,7 +279,7 @@ async function main() {
     });
     assert.deepEqual(postKillOutcomes, ['A', 'B', 'A'], 'Must not duplicate any write on resume after SIGKILL');
 
-    const journalRes = await (await fetch(`${srv.baseUrl}/api/tasks/${encodeURIComponent(taskId)}/journal`)).json();
+    const journalRes = await (await fetch(`${srv.baseUrl}/api/tasks/${encodeURIComponent(taskId)}/journal`, { headers: AUTH_HEADERS })).json();
     assert.equal(journalRes.unknownWrites.length, 0);
 
     console.log(

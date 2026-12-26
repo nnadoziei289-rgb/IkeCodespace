@@ -57,6 +57,7 @@ import type {
   WorkspaceTaskSummary,
 } from '../types';
 import { useVoiceInput } from '../hooks/useVoiceInput';
+import { apiFetch } from '../utils/apiFetch';
 import { autoBundleRelevantFiles, buildBundledContextBlock } from '../utils/contextBundler';
 import { computeLineDiff } from '../utils/diff';
 import {
@@ -824,7 +825,7 @@ export function CodingSpaceView({
           };
 
       try {
-        const res = await fetch('/api/agent/stream', {
+        const res = await apiFetch('/api/agent/stream', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal: controller.signal,

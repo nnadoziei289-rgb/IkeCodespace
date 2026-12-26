@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -6,6 +7,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { createClient } from '@libsql/client';
 import { pathToFileURL } from 'node:url';
+
+const TEST_ACCESS_TOKEN = `p4-kill-test-token-${crypto.randomBytes(24).toString('hex')}`;
+const AUTH_HEADERS = { Authorization: `Bearer ${TEST_ACCESS_TOKEN}` };
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -91,6 +95,7 @@ async function startChildServer({ port, mockBaseUrl, dbPath, tasksPath, extraEnv
         NODE_ENV: 'development',
         TURSO_DATABASE_URL: `file:${dbPath}`,
         TURSO_AUTH_TOKEN: '',
+        APP_ACCESS_TOKEN: TEST_ACCESS_TOKEN,
         OPENAI_COMPAT_BASE_URL: mockBaseUrl,
         OPENAI_COMPAT_MODEL: 'mock-model',
         OPENAI_COMPAT_API_KEY: 'mock-compat-key',
@@ -115,7 +120,10 @@ async function startChildServer({ port, mockBaseUrl, dbPath, tasksPath, extraEnv
       throw new Error(`Child server exited early (${child.exitCode}): ${logs.slice(-1000)}`);
     }
     try {
-      const r = await fetch(`${baseUrl}/api/journal/status`, { signal: AbortSignal.timeout(1000) });
+      const r = await fetch(`${baseUrl}/api/journal/status`, {
+        headers: AUTH_HEADERS,
+        signal: AbortSignal.timeout(1000),
+      });
       if (r.ok) {
         return { child, baseUrl, pid: child.pid, getLogs: () => logs };
       }
@@ -283,7 +291,7 @@ async function testKillBeforeWrite(tmpRoot) {
     const reqAbort = new AbortController();
     const inflight = fetch(`${srv.baseUrl}/api/agent/stream`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...AUTH_HEADERS },
       body: JSON.stringify({
         prompt: 'Context CTX-ALPHA-11: write before.txt',
         projectFiles: [{ path: 'seed.txt', content: 'SEED_DATA', language: 'plaintext' }],
@@ -313,13 +321,13 @@ async function testKillBeforeWrite(tmpRoot) {
     srv = await startChildServer({ port: serverPort, mockBaseUrl, dbPath, tasksPath });
     assert.notEqual(srv.pid, oldPid, 'Restarted server must have a fresh PID');
 
-    const preResumeTask = await (await fetch(`${srv.baseUrl}/api/tasks/${encodeURIComponent(taskId)}`)).json();
+    const preResumeTask = await (await fetch(`${srv.baseUrl}/api/tasks/${encodeURIComponent(taskId)}`, { headers: AUTH_HEADERS })).json();
     assert.equal(preResumeTask.id, taskId);
     assert.equal(preResumeTask.status, 'recoverable');
 
     const resumeResp = await fetch(`${srv.baseUrl}/api/agent/stream`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...AUTH_HEADERS },
       body: JSON.stringify({
         resumeTaskId: taskId,
         modelConfig: { id: 'local-openai-compat', mode: 'model', autoRouteEnabled: false, freeOnlyRouting: true },
@@ -335,7 +343,7 @@ async function testKillBeforeWrite(tmpRoot) {
     assert.equal(intents.length, 1);
     assert.equal(outcomes.length, 1);
 
-    const taskAfter = await (await fetch(`${srv.baseUrl}/api/tasks/${encodeURIComponent(taskId)}`)).json();
+    const taskAfter = await (await fetch(`${srv.baseUrl}/api/tasks/${encodeURIComponent(taskId)}`, { headers: AUTH_HEADERS })).json();
     assert.equal(taskAfter.status, 'completed');
     assert.ok(taskAfter.modifiedFiles.includes('before.txt'));
     console.log(`[KILL-BEFORE-WRITE] PASSED: taskId=${taskId}, writeIntents=1, writeOutcomes=1, text=${doneEvt.text}`);
@@ -383,7 +391,7 @@ async function testKillDuringWrite(tmpRoot) {
     const reqAbort = new AbortController();
     const inflight = fetch(`${srv.baseUrl}/api/agent/stream`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...AUTH_HEADERS },
       body: JSON.stringify({
         prompt: 'Context CTX-BRAVO-22: write during.txt',
         projectFiles: [],
@@ -414,14 +422,14 @@ async function testKillDuringWrite(tmpRoot) {
     assert.notEqual(srv.pid, oldPid, 'Restarted server must have a fresh PID');
 
     // Confirm task status is awaiting_confirmation
-    const taskCheck = await (await fetch(`${srv.baseUrl}/api/tasks/${encodeURIComponent(taskId)}`)).json();
+    const taskCheck = await (await fetch(`${srv.baseUrl}/api/tasks/${encodeURIComponent(taskId)}`, { headers: AUTH_HEADERS })).json();
     assert.equal(taskCheck.status, 'awaiting_confirmation', 'Task crashed mid-write must await confirmation');
     assert.equal(taskCheck.pendingWriteConfirmations.length, 1);
 
     // Attempt resume WITHOUT confirmation -> MUST refuse auto-retry & ask user
     const unconfirmedResp = await fetch(`${srv.baseUrl}/api/agent/stream`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...AUTH_HEADERS },
       body: JSON.stringify({
         resumeTaskId: taskId,
         modelConfig: { id: 'local-openai-compat', mode: 'model', autoRouteEnabled: false, freeOnlyRouting: true },
@@ -441,7 +449,7 @@ async function testKillDuringWrite(tmpRoot) {
     // User confirms 'skip' (e.g., user verified file already landed) -> resumes cleanly without duplicate write
     const skipResp = await fetch(`${srv.baseUrl}/api/agent/stream`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...AUTH_HEADERS },
       body: JSON.stringify({
         resumeTaskId: taskId,
         confirmWriteResolutions: { [actionId]: 'skip' },
@@ -498,7 +506,7 @@ async function testKillAfterWrite(tmpRoot) {
     const reqAbort = new AbortController();
     const inflight = fetch(`${srv.baseUrl}/api/agent/stream`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...AUTH_HEADERS },
       body: JSON.stringify({
         prompt: 'Context CTX-CHARLIE-33: write after.txt',
         projectFiles: [],
@@ -531,7 +539,7 @@ async function testKillAfterWrite(tmpRoot) {
     // Resume task (even if mock returned tool call again or resumed pending actions, write MUST NOT execute twice)
     const resumeResp = await fetch(`${srv.baseUrl}/api/agent/stream`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...AUTH_HEADERS },
       body: JSON.stringify({
         resumeTaskId: taskId,
         modelConfig: { id: 'local-openai-compat', mode: 'model', autoRouteEnabled: false, freeOnlyRouting: true },
@@ -548,7 +556,7 @@ async function testKillAfterWrite(tmpRoot) {
     assert.equal(intents.length, 1, 'Completed write must NEVER be re-executed after SIGKILL');
     assert.equal(outcomes.length, 1, 'Completed write outcome must remain single');
 
-    const taskAfter = await (await fetch(`${srv.baseUrl}/api/tasks/${encodeURIComponent(taskId)}`)).json();
+    const taskAfter = await (await fetch(`${srv.baseUrl}/api/tasks/${encodeURIComponent(taskId)}`, { headers: AUTH_HEADERS })).json();
     assert.equal(taskAfter.status, 'completed');
     assert.ok(taskAfter.modifiedFiles.includes('after.txt'), 'Written file after.txt must be preserved after resume');
     console.log(`[KILL-AFTER-WRITE] PASSED: taskId=${taskId}, writeIntents=1, writeOutcomes=1, filePreserved=after.txt, text=${doneEvt.text}`);

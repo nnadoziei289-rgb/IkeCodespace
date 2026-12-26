@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import type { ProjectFile, WorkspaceConnector } from '../types';
+import { apiFetch } from '../utils/apiFetch';
 
 interface ConnectorsViewProps {
   connectors: WorkspaceConnector[];
@@ -49,7 +50,7 @@ export function ConnectorsView({
     setTestingId(conn.id);
     try {
       if (conn.builtInId === 'hacker_news') {
-        const res = await fetch('/api/hacker-news?category=top&limit=1');
+        const res = await apiFetch('/api/hacker-news?category=top&limit=1');
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
         onUpdateConnector(conn.id, {
@@ -58,7 +59,7 @@ export function ConnectorsView({
           lastMessage: `Loaded "${data.stories?.[0]?.title ?? 'story'}"`,
         });
       } else if (conn.builtInId === 'github') {
-        const res = await fetch('/api/connectors/http-fetch', {
+        const res = await apiFetch('/api/connectors/http-fetch', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ url: 'https://api.github.com/zen' }),
@@ -71,7 +72,7 @@ export function ConnectorsView({
           lastMessage: `HTTP ${data.status} (${data.elapsedMs}ms) · ${String(data.preview).slice(0, 70)}`,
         });
       } else if (conn.kind === 'custom_http' && conn.endpointUrl) {
-        const res = await fetch('/api/connectors/http-fetch', {
+        const res = await apiFetch('/api/connectors/http-fetch', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ url: conn.endpointUrl }),
@@ -107,7 +108,7 @@ export function ConnectorsView({
     setGhLoading(true);
     setGhFeedback(null);
     try {
-      const res = await fetch('/api/connectors/github/import', {
+      const res = await apiFetch('/api/connectors/github/import', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ repo: ghRepo.trim(), subdir: ghSubdir.trim(), limit: 12 }),
