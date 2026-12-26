@@ -413,7 +413,7 @@ export function ChatComposerPlusMenu({
                   <div className="flex items-center justify-between gap-2 min-w-0">
                     <span className="font-medium truncate min-w-0">{persona.name}</span>
                     <span className="font-mono text-[10px] text-muted/75 tabular-nums shrink-0">
-                      T {persona.temperature} · {Math.round(persona.maxOutputTokens / 1024)}k
+                      T {persona.temperature.toFixed(2)} | {Math.round(persona.maxOutputTokens / 1024)}k
                     </span>
                   </div>
                   <div className="text-[11px] text-muted/75 truncate">{persona.description}</div>

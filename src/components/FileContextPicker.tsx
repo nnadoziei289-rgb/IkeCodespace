@@ -152,7 +152,7 @@ export function FileContextPicker({
                       {info && (info.imports.length > 0 || info.symbols.length > 0) && (
                         <span className="block text-[10px] text-muted truncate">
                           {info.imports.length > 0 ? `${info.imports.length} imports` : ''}
-                          {info.imports.length > 0 && info.symbols.length > 0 ? ' · ' : ''}
+                          {info.imports.length > 0 && info.symbols.length > 0 ? ' | ' : ''}
                           {info.symbols.length > 0 ? `${info.symbols.slice(0, 3).join(', ')}` : ''}
                         </span>
                       )}
@@ -169,7 +169,7 @@ export function FileContextPicker({
 
         <footer className="h-12 px-4 border-t border-hairline bg-canvas flex items-center justify-between gap-3 shrink-0">
           <div className="text-[11px] font-mono text-muted tabular-nums">
-            {selectedPaths.length} selected · ~{formatTokenCount(totalTokens)} tokens
+            {selectedPaths.length} selected | ~{formatTokenCount(totalTokens)} tokens
           </div>
           <div className="flex items-center gap-2">
             {selectedPaths.length > 0 && (

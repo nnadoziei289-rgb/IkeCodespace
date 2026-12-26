@@ -69,7 +69,7 @@ export function ConnectorsView({
         onUpdateConnector(conn.id, {
           lastTestedAt: new Date().toISOString(),
           lastStatus: 'ok',
-          lastMessage: `HTTP ${data.status} (${data.elapsedMs}ms) · ${String(data.preview).slice(0, 70)}`,
+          lastMessage: `HTTP ${data.status} (${data.elapsedMs}ms) | ${String(data.preview).slice(0, 70)}`,
         });
       } else if (conn.kind === 'custom_http' && conn.endpointUrl) {
         const res = await apiFetch('/api/connectors/http-fetch', {
@@ -82,7 +82,7 @@ export function ConnectorsView({
         onUpdateConnector(conn.id, {
           lastTestedAt: new Date().toISOString(),
           lastStatus: 'ok',
-          lastMessage: `HTTP ${data.status} (${data.elapsedMs}ms) · ${String(data.preview).slice(0, 80)}`,
+          lastMessage: `HTTP ${data.status} (${data.elapsedMs}ms) | ${String(data.preview).slice(0, 80)}`,
         });
       } else {
         onUpdateConnector(conn.id, {

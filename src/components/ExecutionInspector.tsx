@@ -249,8 +249,8 @@ export function ExecutionInspector({
     <aside className="flex flex-col h-full bg-panel">
       <div className="px-4 py-2.5 border-b border-hairline flex items-center justify-between gap-2">
         <span className="font-mono text-xs tabular-nums text-muted whitespace-nowrap">
-          {groupIds.length > 0 ? `${groupIds.length} sub-agents · ` : ''}
-          {steps.length} {steps.length === 1 ? 'step' : 'steps'}
+          {groupIds.length > 0 ? `${groupIds.length.toLocaleString('en-US')} sub-agents | ` : ''}
+          {steps.length.toLocaleString('en-US')} {steps.length === 1 ? 'step' : 'steps'}
         </span>
         {groupIds.length > 0 && (
           <button
@@ -342,7 +342,7 @@ export function ExecutionInspector({
                         </span>
                         <span className={`font-mono text-[11px] tabular-nums shrink-0 ${statusClass}`}>
                           {statusLabel}
-                          {duration ? ` · ${duration}` : ''}
+                          {duration ? ` | ${duration}` : ''}
                         </span>
                       </div>
                       {entry.startStep?.summary && (
@@ -351,9 +351,9 @@ export function ExecutionInspector({
                         </p>
                       )}
                       <div className="mt-1 font-mono text-[11px] tabular-nums text-muted truncate">
-                        {entry.subAgentModel || 'default'} · {entry.steps.length}{' '}
+                        {entry.subAgentModel || 'default'} | {entry.steps.length.toLocaleString('en-US')}{' '}
                         {entry.steps.length === 1 ? 'step' : 'steps'}
-                        {tokens ? ` · ${tokens.toLocaleString()} tok` : ''}
+                        {tokens ? ` | ${tokens.toLocaleString('en-US')} tok` : ''}
                       </div>
                     </div>
                     <span className="mt-0.5 text-muted shrink-0">
@@ -418,8 +418,8 @@ export function ExecutionInspector({
                         {art.filename}
                       </div>
                       <div className="font-mono text-[11px] tabular-nums text-muted">
-                        {art.kind.toUpperCase()} · {formatBytes(art.sizeBytes)}
-                        {art.subAgentName ? ` · via ${art.subAgentName}` : ''}
+                        {art.kind.toUpperCase()} | {formatBytes(art.sizeBytes)}
+                        {art.subAgentName ? ` | via ${art.subAgentName}` : ''}
                       </div>
                     </div>
                   </button>
@@ -444,19 +444,19 @@ export function ExecutionInspector({
               <div>
                 <dt className="text-muted">Input</dt>
                 <dd className="font-mono tabular-nums text-text">
-                  {(usage.inputTokens ?? 0).toLocaleString()}
+                  {(usage.inputTokens ?? 0).toLocaleString('en-US')}
                 </dd>
               </div>
               <div>
                 <dt className="text-muted">Output</dt>
                 <dd className="font-mono tabular-nums text-text">
-                  {(usage.outputTokens ?? 0).toLocaleString()}
+                  {(usage.outputTokens ?? 0).toLocaleString('en-US')}
                 </dd>
               </div>
               <div>
                 <dt className="text-muted">Total</dt>
                 <dd className="font-mono tabular-nums text-text">
-                  {(usage.totalTokens ?? 0).toLocaleString()}
+                  {(usage.totalTokens ?? 0).toLocaleString('en-US')}
                 </dd>
               </div>
             </dl>

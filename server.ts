@@ -3,6 +3,7 @@ import express, { type Request, type Response } from 'express';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import PDFDocument from 'pdfkit';
 import { GoogleGenAI } from '@google/genai';
@@ -41,6 +42,12 @@ import {
   safePublicFetch,
 } from './src/utils/accessControl.ts';
 
+import {
+  assessTaskComplexity,
+  buildOrchestrationPriorityList,
+  rebalanceActiveSubAgents,
+} from './src/utils/orchestration.ts';
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
@@ -48,7 +55,7 @@ const NGINX_PORT = Number(process.env.NGINX_PORT) || 0;
 const RAW_PORT = Number(process.env.PORT) || 0;
 const DEFAULT_APP_PORT = Number(process.env.DEFAULT_APP_PORT) || 3000;
 const PORT = RAW_PORT && RAW_PORT !== NGINX_PORT ? RAW_PORT : DEFAULT_APP_PORT;
-const DEFAULT_MODEL_NAME = 'gemini-helium';
+const DEFAULT_MODEL_NAME = 'gemini-4-hydrogen';
 const MODEL_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{1,100}$/;
 const ALLOWED_THINKING_LEVELS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh']);
 const MAX_TOOL_ROUNDS = 10;
@@ -79,16 +86,17 @@ const ALLOWED_HN_FEEDS: Record<string, string> = {
   ask: 'askstories',
 };
 
-const BASE_SYSTEM_INSTRUCTION = `You are Shadow Swarm, the lead orchestrator of The Shadow 5 inside IKECodespace.
+const BASE_SYSTEM_INSTRUCTION = `You are Shadow Swarm, an autonomous engineering orchestrator inside IKECodespace operating with Antigravity execution discipline.
 
-Core Coding Tools (always available):
+Core Coding & Verification Tools:
 - list_project_files: Inspect the project directory tree and file sizes.
 - read_project_file: Read the full contents of a file in the project.
-- write_project_file: Create or overwrite a file in the project. Write complete, working code without placeholders.
+- write_project_file: Create or overwrite a file in the project. Always write complete, working code without placeholders.
 - delete_project_file: Delete a file from the project.
 - search_project_files: Search across project files for a keyword or identifier.
+- verify_project_code: Run syntax/reference checks across workspace JS/JSON/HTML files and optionally sandbox-execute a .js/.mjs entry file.
 - load_skill: Load the full SKILL.md instructions for a relevant enabled skill (progressive disclosure).
-- update_swarm_state: Record your step-by-step plan and execution status in the live trace.
+- update_swarm_state: Publish your step-by-step plan and progress to the live trace (not the chat output).
 
 MCP Tools (dynamically routed when relevant and enabled):
 - google_search: Search the live web.
@@ -98,14 +106,13 @@ MCP Tools (dynamically routed when relevant and enabled):
 - call_http_connector: Perform a safe read-only GET request to an enabled custom public JSON API MCP.
 - generate_pdf_report: Render and save a formatted downloadable PDF document.
 
-Orchestration rules:
-- Break multi-step requests into a short plan via update_swarm_state.
-- Call load_skill only for domain SKILL.md files directly relevant to the task.
-- Delegate focused subtasks to The Shadow 5 members (coder, reviewer, researcher, writer) in isolated contexts.
-- Keep Reviewer blind: never pass Coder reasoning, explanations, or defense into Reviewer.
-- Respect the 2-loop cap: if Reviewer rejects a diff twice, STOP sending it back to Coder and escalate directly to the user with the concrete findings and choices.
-- Never fabricate MCP results, URLs, stories, or file paths.
-- Keep final answers concise, listing exact files created or modified.`;
+Autonomous Antigravity Workflow:
+- Act autonomously from start to finish: inspect relevant files first, record your plan via update_swarm_state, implement complete changes, and verify before responding.
+- Always call verify_project_code after creating or modifying code files to catch syntax errors, broken HTML links, invalid JSON, or runtime errors, and fix failures automatically before finishing.
+- Delegate focused subtasks to The Shadow 5 members (coder, reviewer, researcher, writer) in isolated contexts drawn from segregated token pools.
+- Keep Reviewer blind: pass only file paths, code/diffs, and specs to Reviewer (never Coder thoughts or defense), and stop Coder->Reviewer loops after 2 rejections.
+- Never fabricate tool outputs, test results, URLs, or file paths.
+- Keep final chat output crisp and direct: answer the prompt and list exact verified file changes without boilerplate paragraphs.`;
 
 interface PdfSectionInput {
   heading: string;
@@ -643,17 +650,17 @@ function supportsSamplingParams(modelId: string): boolean {
 }
 
 const ROLE_DEFAULT_THINKING: Record<string, string> = {
-  'shadow-swarm': 'high',
+  'shadow-swarm': 'medium',
   researcher: 'low',
   coder: 'medium',
-  reviewer: 'high',
+  reviewer: 'medium',
   writer: 'minimal',
 };
 
 interface ModelCapabilitySpec {
   id: string;
   provider: 'google' | 'openrouter' | 'openai_compat';
-  costTier: 'free_tier' | 'free_rotating' | 'local';
+  costTier: 'free_tier' | 'free_rotating' | 'local' | 'paid';
   contextWindow: number;
   supportsTools: boolean;
   supportsMultimodal: boolean;
@@ -1023,6 +1030,16 @@ function buildToolIdempotencyKey(_round: number, name: string, args: Record<stri
 
 const MODEL_CAPABILITIES: ModelCapabilitySpec[] = [
   {
+    id: 'gemini-4-hydrogen',
+    provider: 'google',
+    costTier: 'free_tier',
+    contextWindow: 1_048_576,
+    supportsTools: true,
+    supportsMultimodal: true,
+    capabilitySource: 'estimated',
+    scores: { reasoning: 8, coding: 9, research: 8, writing: 8, speed: 9 },
+  },
+  {
     id: 'gemini-helium',
     provider: 'google',
     costTier: 'free_tier',
@@ -1031,6 +1048,36 @@ const MODEL_CAPABILITIES: ModelCapabilitySpec[] = [
     supportsMultimodal: true,
     capabilitySource: 'estimated',
     scores: { reasoning: 9, coding: 9, research: 9, writing: 8, speed: 7 },
+  },
+  {
+    id: 'gemini-4-argon',
+    provider: 'google',
+    costTier: 'paid',
+    contextWindow: 1_048_576,
+    supportsTools: true,
+    supportsMultimodal: true,
+    capabilitySource: 'estimated',
+    scores: { reasoning: 9, coding: 8, research: 8, writing: 8, speed: 7 },
+  },
+  {
+    id: 'gemini-4-neon',
+    provider: 'google',
+    costTier: 'paid',
+    contextWindow: 1_048_576,
+    supportsTools: true,
+    supportsMultimodal: true,
+    capabilitySource: 'estimated',
+    scores: { reasoning: 9, coding: 10, research: 8, writing: 8, speed: 6 },
+  },
+  {
+    id: 'gemini-4-carbon',
+    provider: 'google',
+    costTier: 'paid',
+    contextWindow: 1_048_576,
+    supportsTools: true,
+    supportsMultimodal: true,
+    capabilitySource: 'estimated',
+    scores: { reasoning: 10, coding: 9, research: 9, writing: 8, speed: 5 },
   },
   {
     id: 'gemini-3.5-flash-lite',
@@ -1411,12 +1458,15 @@ function buildModelCandidates(
   primaryModelId: string,
   autoRouteEnabled: boolean,
   freeOnlyRouting: boolean,
-  opts?: { requireTools?: boolean; requireMultimodal?: boolean },
+  opts?: { requireTools?: boolean; requireMultimodal?: boolean; prompt?: string; fileCount?: number; subAgentCount?: number; bundledBytes?: number; attachmentCount?: number },
 ): string[] {
   const now = Date.now();
   const candidates: string[] = [];
   const isPaidBlocked = (id: string) =>
-    freeOnlyRouting && (id.startsWith('gemini-4-') || id.startsWith('antigravity-') || id.startsWith('deep-research-'));
+    freeOnlyRouting &&
+    ((id.startsWith('gemini-4-') && id !== 'gemini-4-hydrogen') ||
+      id.startsWith('antigravity-') ||
+      id.startsWith('deep-research-'));
 
   const isHealthyAndCapable = (id: string, isExplicitPrimary: boolean): boolean => {
     if (isPaidBlocked(id) || !isModelAvailable(id)) return false;
@@ -1445,18 +1495,43 @@ function buildModelCandidates(
     return true;
   };
 
-  if (primaryModelId && isHealthyAndCapable(primaryModelId, true)) {
-    candidates.push(primaryModelId);
-  }
+  if (roleSlug === 'shadow-swarm' && typeof opts?.prompt === 'string') {
+    const complexity = assessTaskComplexity({
+      prompt: opts.prompt,
+      fileCount: opts.fileCount,
+      subAgentCount: opts.subAgentCount,
+      bundledBytes: opts.bundledBytes,
+      attachmentCount: opts.attachmentCount,
+    });
+    const rankedFallbackIds = autoRouteEnabled
+      ? MODEL_CAPABILITIES.filter((spec) => isHealthyAndCapable(spec.id, false))
+          .map((spec) => ({ id: spec.id, score: scoreModelForRole(spec, roleSlug) }))
+          .sort((a, b) => b.score - a.score)
+          .map((item) => item.id)
+      : [];
+    const prioritized = buildOrchestrationPriorityList({
+      requestedId: primaryModelId,
+      complexity,
+      autoRouteEnabled,
+      freeOnlyRouting,
+      isHealthyFn: isHealthyAndCapable,
+      rankedFallbackIds,
+    });
+    candidates.push(...prioritized);
+  } else {
+    if (primaryModelId && isHealthyAndCapable(primaryModelId, true)) {
+      candidates.push(primaryModelId);
+    }
 
-  if (autoRouteEnabled) {
-    const ranked = MODEL_CAPABILITIES.filter(
-      (spec) => spec.id !== primaryModelId && isHealthyAndCapable(spec.id, false),
-    )
-      .map((spec) => ({ id: spec.id, score: scoreModelForRole(spec, roleSlug) }))
-      .sort((a, b) => b.score - a.score);
-    for (const item of ranked) {
-      if (!candidates.includes(item.id)) candidates.push(item.id);
+    if (autoRouteEnabled) {
+      const ranked = MODEL_CAPABILITIES.filter(
+        (spec) => spec.id !== primaryModelId && isHealthyAndCapable(spec.id, false),
+      )
+        .map((spec) => ({ id: spec.id, score: scoreModelForRole(spec, roleSlug) }))
+        .sort((a, b) => b.score - a.score);
+      for (const item of ranked) {
+        if (!candidates.includes(item.id)) candidates.push(item.id);
+      }
     }
   }
 
@@ -2362,6 +2437,21 @@ function buildToolDeclarations(
           required: ['query'],
         },
       },
+      {
+        type: 'function',
+        name: 'verify_project_code',
+        description:
+          'Verify JS/JSON/HTML syntax and relative asset references across workspace files, and optionally run a .js/.mjs entry file in an isolated sandbox.',
+        parameters: {
+          type: 'object',
+          properties: {
+            entryPath: {
+              type: 'string',
+              description: 'Optional relative .js or .mjs file path to execute inside a short sandbox check.',
+            },
+          },
+        },
+      },
     );
   }
 
@@ -2837,6 +2927,134 @@ async function executeWorkspaceTool(params: {
     };
   }
 
+  if (callName === 'verify_project_code') {
+    if (!can('project_read')) {
+      return { output: { ok: false, error: 'Sub-agent lacks project_read permission.' }, modifiedFiles, createdArtifacts };
+    }
+    const issues: Array<{ path: string; kind: string; message: string }> = [];
+    const checkedFiles: string[] = [];
+
+    for (const file of fileMap.values()) {
+      const lower = file.path.toLowerCase();
+      if (lower.endsWith('.js') || lower.endsWith('.mjs')) {
+        checkedFiles.push(file.path);
+        try {
+          new vm.Script(file.content, { filename: file.path });
+        } catch (err) {
+          issues.push({
+            path: file.path,
+            kind: 'syntax',
+            message: err instanceof Error ? err.message : String(err),
+          });
+        }
+      } else if (lower.endsWith('.json')) {
+        checkedFiles.push(file.path);
+        try {
+          JSON.parse(file.content);
+        } catch (err) {
+          issues.push({
+            path: file.path,
+            kind: 'json',
+            message: err instanceof Error ? err.message : String(err),
+          });
+        }
+      } else if (lower.endsWith('.html') || lower.endsWith('.htm')) {
+        checkedFiles.push(file.path);
+        const refMatches = file.content.matchAll(/(?:src|href)=["'](?:\.\/)?([^"'#:?]+)["']/gi);
+        for (const m of refMatches) {
+          const refPath = (m[1] || '').trim();
+          if (!refPath || refPath.startsWith('http://') || refPath.startsWith('https://') || refPath.startsWith('data:')) {
+            continue;
+          }
+          const exists =
+            fileMap.has(refPath) ||
+            Array.from(fileMap.keys()).some((k) => k === refPath || k.endsWith(`/${refPath}`));
+          if (!exists) {
+            issues.push({
+              path: file.path,
+              kind: 'missing_reference',
+              message: `Referenced asset "${refPath}" not found in workspace.`,
+            });
+          }
+        }
+      }
+    }
+
+    let execution: { path: string; ok: boolean; logs: string[]; error?: string } | undefined;
+    const rawEntry = typeof args.entryPath === 'string' ? args.entryPath.trim() : '';
+    if (rawEntry) {
+      const entryPath = sanitizeProjectPath(rawEntry);
+      const entryFile = fileMap.get(entryPath);
+      if (!entryFile) {
+        issues.push({ path: entryPath, kind: 'missing_entry', message: `Entry file "${entryPath}" not found.` });
+      } else if (!entryPath.toLowerCase().endsWith('.js') && !entryPath.toLowerCase().endsWith('.mjs')) {
+        issues.push({ path: entryPath, kind: 'unsupported_entry', message: 'Only .js and .mjs entry files can run in sandbox.' });
+      } else {
+        const logs: string[] = [];
+        const fmt = (vals: unknown[]) =>
+          vals
+            .map((v) => {
+              if (typeof v === 'string') return v;
+              try {
+                return JSON.stringify(v);
+              } catch {
+                return String(v);
+              }
+            })
+            .join(' ')
+            .slice(0, 400);
+        const sandboxConsole = {
+          log: (...vals: unknown[]) => logs.push(fmt(vals)),
+          info: (...vals: unknown[]) => logs.push(`info: ${fmt(vals)}`),
+          warn: (...vals: unknown[]) => logs.push(`warn: ${fmt(vals)}`),
+          error: (...vals: unknown[]) => logs.push(`error: ${fmt(vals)}`),
+        };
+        const sandboxContext = vm.createContext(
+          {
+            console: sandboxConsole,
+            Math,
+            JSON,
+            Date,
+            Array,
+            Object,
+            String,
+            Number,
+            Boolean,
+            Map,
+            Set,
+            RegExp,
+            Error,
+            TypeError,
+            RangeError,
+            Promise,
+          },
+          { codeGeneration: { strings: false, wasm: false } },
+        );
+        try {
+          const script = new vm.Script(entryFile.content, { filename: entryPath });
+          script.runInContext(sandboxContext, { timeout: 500 });
+          execution = { path: entryPath, ok: true, logs: logs.slice(0, 30) };
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : String(err);
+          issues.push({ path: entryPath, kind: 'runtime', message: errMsg });
+          execution = { path: entryPath, ok: false, logs: logs.slice(0, 30), error: errMsg };
+        }
+      }
+    }
+
+    return {
+      output: {
+        ok: issues.length === 0,
+        checkedCount: checkedFiles.length,
+        checkedFiles,
+        issues,
+        ...(execution ? { execution } : {}),
+      },
+      modifiedFiles,
+      createdArtifacts,
+    };
+  }
+
   return {
     output: { ok: false, error: `Unknown tool: ${callName}` },
     modifiedFiles,
@@ -2933,7 +3151,7 @@ async function runSubAgent(params: {
     id: `sa-start-${instanceId}`,
     type: 'subagent_start',
     title: `${subAgent.name} started`,
-    summary: `${isolatedLabel} · ${task.slice(0, 140)}`,
+    summary: `${isolatedLabel} | ${task.slice(0, 140)}`,
     detail: isBlindReviewer
       ? `Task spec (blind review, coder process stripped):\n${task}\n\n${context ?? ''}`
       : context
@@ -4419,7 +4637,21 @@ app.post('/api/agent/stream', async (req: Request, res: Response) => {
     resumedTask ? resumedTask.loadedSkills : preMatchedSkills.map((s) => s.name.toLowerCase()),
   );
 
-  const activeSubAgents = engineMode === 'model' ? enabledSubAgents : [];
+  const rawActiveSubAgents = engineMode === 'model' ? enabledSubAgents : [];
+  const balancedAgentsResult = rebalanceActiveSubAgents({
+    agents: rawActiveSubAgents,
+    workspaceModelId: requestedId,
+    buildCandidatesForRole: (slug, preferredModelId) =>
+      buildModelCandidates(slug, preferredModelId, autoRouteEnabled, freeOnlyRouting),
+  });
+  const activeSubAgents = balancedAgentsResult.agents;
+  const taskComplexity = assessTaskComplexity({
+    prompt,
+    fileCount: fileMap.size,
+    subAgentCount: activeSubAgents.length,
+    bundledBytes: Buffer.byteLength(bundledContext, 'utf8'),
+    attachmentCount: rawAttachments.length,
+  });
   const orchestratorCandidates = buildModelCandidates(
     'shadow-swarm',
     requestedId,
@@ -4428,13 +4660,19 @@ app.post('/api/agent/stream', async (req: Request, res: Response) => {
     {
       requireTools: activeSubAgents.length > 0 || routedMcpNames.length > 0,
       requireMultimodal: rawAttachments.some((a) => a.kind === 'image' || a.kind === 'document'),
+      prompt,
+      fileCount: fileMap.size,
+      subAgentCount: activeSubAgents.length,
+      bundledBytes: Buffer.byteLength(bundledContext, 'utf8'),
+      attachmentCount: rawAttachments.length,
     },
   );
-  let lastModelUsed = resumedTask?.modelUsed || orchestratorCandidates[0] || requestedId;
+  const effectiveOrchestratorId = orchestratorCandidates[0] || requestedId;
+  let lastModelUsed = resumedTask?.modelUsed || effectiveOrchestratorId;
   let lastFallbackReason: string | undefined;
   const resolvedThinking =
     engineMode === 'model'
-      ? resolveThinkingLevel(orchestratorCandidates[0] ?? requestedId, rawThinking)
+      ? resolveThinkingLevel(effectiveOrchestratorId, rawThinking)
       : undefined;
   const tools = buildToolDeclarations(routedToolOpts, undefined, activeSubAgents);
   const buildCurrentSystemInstruction = () =>
@@ -4444,7 +4682,7 @@ app.post('/api/agent/stream', async (req: Request, res: Response) => {
       routedToolOpts.customConnectors,
       activeSubAgents,
       persona,
-      requestedId,
+      effectiveOrchestratorId,
     );
 
   const initialFileSnapshot = new Map<string, ProjectFileEntry>();
@@ -5176,7 +5414,7 @@ app.post('/api/agent/stream', async (req: Request, res: Response) => {
         id: `mcp-route-${Date.now()}`,
         type: 'mcp_route',
         title: dynamicMcpRouting ? 'Dynamic MCP router' : 'All enabled MCPs attached',
-        summary: `Active: ${routedMcpNames.length ? routedMcpNames.join(', ') : 'none'}${skippedMcpNames.length ? ` · Skipped: ${skippedMcpNames.join(', ')}` : ''}`,
+        summary: `Active: ${routedMcpNames.length ? routedMcpNames.join(', ') : 'none'}${skippedMcpNames.length ? ` | Skipped: ${skippedMcpNames.join(', ')}` : ''}`,
         timestamp: new Date().toISOString(),
         turn: 0,
       });
@@ -5186,7 +5424,7 @@ app.post('/api/agent/stream', async (req: Request, res: Response) => {
           id: `skills-${Date.now()}`,
           type: 'skill_load',
           title: `Progressive disclosure: ${preMatchedSkills.length} ${preMatchedSkills.length === 1 ? 'skill' : 'skills'} activated`,
-          summary: preMatchedSkills.map((s) => s.name).join(' · '),
+          summary: preMatchedSkills.map((s) => s.name).join(' | '),
           timestamp: new Date().toISOString(),
           turn: 0,
         });
@@ -5206,8 +5444,8 @@ app.post('/api/agent/stream', async (req: Request, res: Response) => {
       sendSse(res, 'step', {
         id: `roster-${Date.now()}`,
         type: 'thought',
-        title: `Shadow Swarm leading The Shadow 5`,
-        summary: activeSubAgents.map((sa) => sa.name).join(' · '),
+        title: `Orchestrator: ${effectiveOrchestratorId} (${taskComplexity.level})`,
+        summary: `${taskComplexity.reason} Lineup: ${activeSubAgents.map((sa) => `${sa.name} -> ${sa.resolvedModelId}`).join(', ')}`,
         timestamp: new Date().toISOString(),
         turn: 0,
       });
@@ -5284,7 +5522,7 @@ app.post('/api/agent/stream', async (req: Request, res: Response) => {
               environment: 'remote',
             }
           : {
-              model: requestedId,
+              model: effectiveOrchestratorId,
               input: pendingInput,
               tools,
             };
@@ -5298,7 +5536,7 @@ app.post('/api/agent/stream', async (req: Request, res: Response) => {
         const genConfig: Record<string, unknown> = {};
         if (resolvedThinking) genConfig.thinking_level = resolvedThinking;
         if (persona?.maxOutputTokens) genConfig.max_output_tokens = persona.maxOutputTokens;
-        if (typeof persona?.temperature === 'number' && supportsSamplingParams(requestedId)) {
+        if (typeof persona?.temperature === 'number' && supportsSamplingParams(effectiveOrchestratorId)) {
           genConfig.temperature = persona.temperature;
         }
         if (Object.keys(genConfig).length > 0) {
@@ -5314,7 +5552,7 @@ app.post('/api/agent/stream', async (req: Request, res: Response) => {
           engineMode === 'agent'
             ? `Running ${requestedId} in remote sandbox...`
             : round === 1
-              ? `Running ${requestedId}...`
+              ? `Running ${effectiveOrchestratorId}...`
               : `Applying tool results (step ${round})`,
         round,
       });

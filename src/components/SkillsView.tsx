@@ -131,7 +131,7 @@ export function SkillsView({
             <div>
               <h1 className="text-[15px] font-medium text-text">Skills</h1>
               <p className="font-mono text-[11px] tabular-nums text-muted mt-0.5">
-                {enabledCount}/{skills.length} active · SKILL.md on demand
+                {enabledCount}/{skills.length} active | SKILL.md on demand
               </p>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
@@ -199,7 +199,7 @@ export function SkillsView({
                       {skill.name}
                     </div>
                     <div className="font-mono text-[11px] text-muted mt-0.5 truncate tabular-nums">
-                      {skill.enabled ? 'Catalog' : 'Off'} · ~{estimateTokens(skill.instructions)} tok · {formatRelativeTime(skill.updatedAt)}
+                      {skill.enabled ? 'Catalog' : 'Off'} | ~{estimateTokens(skill.instructions)} tok | {formatRelativeTime(skill.updatedAt)}
                     </div>
                   </div>
                   <button

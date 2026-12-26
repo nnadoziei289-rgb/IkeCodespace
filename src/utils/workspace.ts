@@ -344,6 +344,181 @@ export const SUB_AGENT_PERMISSIONS: Array<{
   { id: 'pdf_export', label: 'PDF Export', description: 'Compile downloadable formatted PDF reports.' },
 ];
 
+export const MAX_SIMULTANEOUS_AGENTS_PER_MODEL = 2;
+
+export function getTokenPoolId(modelId: string): string {
+  const lower = (modelId || '').trim().toLowerCase();
+  if (!lower || lower === 'local-openai-compat') {
+    return lower === 'local-openai-compat' ? 'local_openai_compat' : 'google_ai_studio';
+  }
+  if (lower.includes('/')) {
+    const org = lower.split('/')[0] || 'openrouter';
+    if (org === 'google' && lower.includes('gemma')) return 'openrouter:gemma';
+    return `openrouter:${org}`;
+  }
+  // All direct Google Gemini / Antigravity / Deep Research models share the Google AI Studio token pool
+  return 'google_ai_studio';
+}
+
+export function getTokenPoolLabel(modelId: string): string {
+  const pool = getTokenPoolId(modelId);
+  switch (pool) {
+    case 'google_ai_studio':
+      return 'Google AI Studio pool';
+    case 'local_openai_compat':
+      return 'Local endpoint pool';
+    case 'openrouter:z-ai':
+      return 'OpenRouter Z.AI pool';
+    case 'openrouter:nvidia':
+      return 'OpenRouter NVIDIA pool';
+    case 'openrouter:prime-intellect':
+      return 'OpenRouter INTELLECT pool';
+    case 'openrouter:gemma':
+      return 'OpenRouter Gemma pool';
+    default:
+      return pool.startsWith('openrouter:')
+        ? `OpenRouter ${pool.slice('openrouter:'.length)} pool`
+        : pool;
+  }
+}
+
+export const ORCHESTRATION_MODEL_ORDER: string[] = [
+  'gemini-4-hydrogen',
+  'gemini-helium',
+  'z-ai/glm-5.3:free',
+  'nvidia/nemotron-3-ultra-550b-a55b:free',
+  'prime-intellect/intellect-4:free',
+  'local-openai-compat',
+  'openrouter/free',
+  'gemini-4-argon',
+  'gemini-4-neon',
+  'gemini-4-carbon',
+];
+
+export const AGENT_ROLE_MODEL_PREFERENCES: Record<string, string[]> = {
+  'shadow-swarm': [
+    'gemini-4-hydrogen',
+    'z-ai/glm-5.3:free',
+    'gemini-helium',
+    'nvidia/nemotron-3-ultra-550b-a55b:free',
+    'local-openai-compat',
+  ],
+  coder: [
+    'z-ai/glm-5.3:free',
+    'local-openai-compat',
+    'google/gemma-4-31b-it:free',
+    'nvidia/nemotron-3-ultra-550b-a55b:free',
+    'gemini-helium',
+  ],
+  reviewer: [
+    'prime-intellect/intellect-4:free',
+    'nvidia/nemotron-3-ultra-550b-a55b:free',
+    'z-ai/glm-5.3:free',
+    'local-openai-compat',
+    'gemini-helium',
+  ],
+  researcher: [
+    'nvidia/nemotron-3.5-lightning:free',
+    'nvidia/nemotron-3.5-super-vl:free',
+    'local-openai-compat',
+    'google/gemma-4-26b-a4b-it:free',
+    'gemini-3.5-flash-lite',
+  ],
+  writer: [
+    'google/gemma-4-31b-it:free',
+    'google/gemma-4-26b-a4b-it:free',
+    'nvidia/nemotron-3.5-lightning:free',
+    'local-openai-compat',
+    'gemini-3.5-flash-lite',
+  ],
+};
+
+export function rebalanceAgentModels(
+  subAgents: WorkspaceSubAgent[],
+  availableModelIds?: string[],
+): WorkspaceSubAgent[] {
+  const availableSet = availableModelIds && availableModelIds.length > 0 ? new Set(availableModelIds) : null;
+  const fallbackPool =
+    availableModelIds && availableModelIds.length > 0
+      ? availableModelIds
+      : [
+          'gemini-4-hydrogen',
+          'z-ai/glm-5.3:free',
+          'prime-intellect/intellect-4:free',
+          'nvidia/nemotron-3.5-lightning:free',
+          'google/gemma-4-31b-it:free',
+          'local-openai-compat',
+          'nvidia/nemotron-3-ultra-550b-a55b:free',
+        ];
+
+  const modelCounts = new Map<string, number>();
+  const poolCounts = new Map<string, number>();
+
+  const maxForPool = (pool: string): number => 1;
+
+  const pickCandidate = (
+    prefs: string[],
+    poolRule: 'unique_all' | 'cap_google_only',
+  ): string | undefined => {
+    const passesPoolCheck = (pool: string): boolean => {
+      const count = poolCounts.get(pool) ?? 0;
+      if (poolRule === 'unique_all') return count < maxForPool(pool);
+      return pool !== 'google_ai_studio' || count < 1;
+    };
+    for (const id of prefs) {
+      if (availableSet && !availableSet.has(id)) continue;
+      if ((modelCounts.get(id) ?? 0) >= MAX_SIMULTANEOUS_AGENTS_PER_MODEL) continue;
+      if (!passesPoolCheck(getTokenPoolId(id))) continue;
+      return id;
+    }
+    for (const id of fallbackPool) {
+      if ((modelCounts.get(id) ?? 0) >= MAX_SIMULTANEOUS_AGENTS_PER_MODEL) continue;
+      if (!passesPoolCheck(getTokenPoolId(id))) continue;
+      return id;
+    }
+    return undefined;
+  };
+
+  return subAgents.map((agent) => {
+    if (!agent.enabled) return agent;
+    const rolePrefs = AGENT_ROLE_MODEL_PREFERENCES[agent.slug] ?? ORCHESTRATION_MODEL_ORDER;
+    const currentPool = agent.modelId ? getTokenPoolId(agent.modelId) : '';
+    const keepCurrentFirst =
+      agent.modelId &&
+      !(currentPool === 'google_ai_studio' && (poolCounts.get('google_ai_studio') ?? 0) >= 1);
+
+    const preferredOrder = [
+      ...(keepCurrentFirst && agent.modelId ? [agent.modelId] : []),
+      ...rolePrefs,
+      ...(!keepCurrentFirst && agent.modelId ? [agent.modelId] : []),
+    ].filter((id, idx, arr) => arr.indexOf(id) === idx);
+
+    // 1) Prefer distinct token pool + <2 per model
+    let chosen = pickCandidate(preferredOrder, 'unique_all');
+    // 2) If all distinct pools are occupied, allow sharing non-Google pools (up to 2/model) while still protecting Google AI Studio pool
+    if (!chosen) {
+      chosen = pickCandidate(preferredOrder, 'cap_google_only');
+    }
+    // 3) Final fallback only when non-Google pools have zero remaining capacity
+    if (!chosen) {
+      chosen =
+        preferredOrder.find(
+          (id) =>
+            (!availableSet || availableSet.has(id)) &&
+            (modelCounts.get(id) ?? 0) < MAX_SIMULTANEOUS_AGENTS_PER_MODEL,
+        ) ??
+        preferredOrder.find((id) => !availableSet || availableSet.has(id)) ??
+        fallbackPool[0];
+    }
+    if (chosen) {
+      modelCounts.set(chosen, (modelCounts.get(chosen) ?? 0) + 1);
+      const pool = getTokenPoolId(chosen);
+      poolCounts.set(pool, (poolCounts.get(pool) ?? 0) + 1);
+    }
+    return chosen ? { ...agent, modelId: chosen } : agent;
+  });
+}
+
 export function createDefaultSubAgents(): WorkspaceSubAgent[] {
   const now = new Date().toISOString();
   return [
@@ -352,7 +527,7 @@ export function createDefaultSubAgents(): WorkspaceSubAgent[] {
       slug: 'shadow-swarm',
       name: 'Shadow Swarm',
       role: 'orchestrator',
-      description: 'Lead orchestrator of The Shadow 5. Breaks down prompts, activates SKILL.md files, delegates isolated tasks, enforces blind review, and caps retries at 2 loops.',
+      description: 'Default Hydrogen orchestrator of The Shadow 5. Handles standard routing directly and escalates complex tasks to Helium + ordered fallbacks.',
       instructions: `You are Shadow Swarm, the lead orchestrator of The Shadow 5.
 - Break complex prompts into concise, verifiable steps before executing.
 - Use load_skill to activate only the domain SKILL.md files relevant to the current task.
@@ -360,8 +535,9 @@ export function createDefaultSubAgents(): WorkspaceSubAgent[] {
 - Pass only file diffs and task specs to Reviewer so review stays blind to Coder's thought process.
 - Cap Reviewer -> Coder rejection loops at 2 retries, then escalate cleanly to the user with open issues.
 - Keep final answers concise with exact file changes and verification steps.`,
+      modelId: 'gemini-4-hydrogen',
       toolPermissions: ['project_read', 'project_write', 'web_search', 'hacker_news', 'github', 'custom_http', 'pdf_export'],
-      thinkingLevel: 'high',
+      thinkingLevel: 'medium',
       enabled: true,
       builtIn: true,
       updatedAt: now,
@@ -371,11 +547,12 @@ export function createDefaultSubAgents(): WorkspaceSubAgent[] {
       slug: 'researcher',
       name: 'Researcher',
       role: 'specialist',
-      description: 'Gathers live facts and returns a structured summary strictly under 1,500 tokens. Never dumps raw files.',
+      description: 'Gathers live facts efficiently on Nemotron Lightning (non-Gemini pool) under 1,500 tokens.',
       instructions: `You are the Researcher member of The Shadow 5. Gather verified, up-to-date facts using your assigned tools.
 - Return a structured brief with exact headings: ## Summary, ## Key Findings, ## Sources, ## Actionable Notes.
 - Keep the entire response strictly under 1,500 tokens. Never paste raw file contents or large logs.
 - Cite exact titles, sources, links, scores, and dates when available.`,
+      modelId: 'nvidia/nemotron-3.5-lightning:free',
       toolPermissions: ['web_search', 'hacker_news', 'custom_http', 'project_read'],
       thinkingLevel: 'low',
       enabled: true,
@@ -387,12 +564,13 @@ export function createDefaultSubAgents(): WorkspaceSubAgent[] {
       slug: 'coder',
       name: 'Coder',
       role: 'specialist',
-      description: 'Implements and refactors code in an isolated context inside the workspace.',
+      description: 'Implements and refactors code cleanly on GLM 5.3 (non-Gemini pool) inside the shared workspace.',
       instructions: `You are the Coder member of The Shadow 5. Implement complete, working code inside the shared workspace.
 - Inspect existing files with list_project_files / read_project_file before making edits.
 - Write clean, complete files without placeholders or dead buttons.
 - Remember the live preview renders index.html with linked styles.css and app.js inlined.
 - End with a short list of files created, modified, or deleted.`,
+      modelId: 'z-ai/glm-5.3:free',
       toolPermissions: ['project_read', 'project_write', 'github'],
       thinkingLevel: 'medium',
       enabled: true,
@@ -404,13 +582,14 @@ export function createDefaultSubAgents(): WorkspaceSubAgent[] {
       slug: 'reviewer',
       name: 'Reviewer',
       role: 'specialist',
-      description: 'Blind read-only auditor. Sees only the code/diff and task spec, never the coder thought process.',
+      description: 'Blind read-only auditor on INTELLECT-4 (isolated non-Gemini pool). Judges only code and diff against specs.',
       instructions: `You are the blind Reviewer member of The Shadow 5 (read-only).
 - You have no access to the coder's reasoning or process. Judge only the code and diff against correctness, edge cases, security, and task requirements.
 - Begin your response with either "VERDICT: APPROVE" or "VERDICT: REJECT".
 - Report concrete findings with file paths, severity, and exact fixes required. Never edit files.`,
+      modelId: 'prime-intellect/intellect-4:free',
       toolPermissions: ['project_read'],
-      thinkingLevel: 'high',
+      thinkingLevel: 'medium',
       enabled: true,
       builtIn: true,
       updatedAt: now,
@@ -420,11 +599,12 @@ export function createDefaultSubAgents(): WorkspaceSubAgent[] {
       slug: 'writer',
       name: 'Report Writer',
       role: 'specialist',
-      description: 'Synthesizes findings or docs into concise executive briefs and downloadable PDF reports.',
+      description: 'Token-efficient synthesis on Gemma 4 31B into concise briefs and formatted PDF reports.',
       instructions: `You are the Report Writer member of The Shadow 5. Turn provided context, research briefs, or project docs into crisp executive reports and PDFs.
 - When asked for a PDF, call generate_pdf_report with clear headings, concise paragraphs, bullet takeaways, metadata, and source links.
 - Verify every number and link against the context passed to you.
 - Return the generated filename, section count, and a short summary.`,
+      modelId: 'google/gemma-4-31b-it:free',
       toolPermissions: ['pdf_export', 'project_read', 'web_search'],
       thinkingLevel: 'minimal',
       enabled: true,
@@ -444,8 +624,8 @@ export function createDefaultPersonas(): PersonaPreset[] {
       instructions:
         'Act as a strict TypeScript engineer. Avoid any and unsafe casts. Define explicit interfaces, narrow unknown values at boundaries, handle null/undefined cases, and prefer immutable updates.',
       temperature: 0.1,
-      maxOutputTokens: 8192,
-      thinkingLevel: 'high',
+      maxOutputTokens: 4096,
+      thinkingLevel: 'medium',
       builtIn: true,
       updatedAt: now,
     },
@@ -456,8 +636,8 @@ export function createDefaultPersonas(): PersonaPreset[] {
       instructions:
         'Act as a strict code reviewer. Hunt for logic errors, unhandled rejections, race conditions, XSS/injection flaws, and broken contracts. Lead with concrete findings ranked by severity.',
       temperature: 0.2,
-      maxOutputTokens: 4096,
-      thinkingLevel: 'high',
+      maxOutputTokens: 3072,
+      thinkingLevel: 'medium',
       builtIn: true,
       updatedAt: now,
     },
@@ -468,20 +648,8 @@ export function createDefaultPersonas(): PersonaPreset[] {
       instructions:
         'Act as a minimalist refactorer. Keep behavior identical while removing dead code, duplicated logic, and unnecessary indirection. Prefer direct, readable code over clever abstractions.',
       temperature: 0.15,
-      maxOutputTokens: 6144,
-      thinkingLevel: 'medium',
-      builtIn: true,
-      updatedAt: now,
-    },
-    {
-      id: 'persona-architect',
-      name: 'Systems Architect',
-      description: 'Explores tradeoffs, data flow, failure modes, and clean module boundaries.',
-      instructions:
-        'Act as a systems architect. Evaluate architecture, state ownership, failure modes, and scaling bottlenecks before coding. State concrete tradeoffs briefly.',
-      temperature: 0.7,
-      maxOutputTokens: 16384,
-      thinkingLevel: 'xhigh',
+      maxOutputTokens: 4096,
+      thinkingLevel: 'low',
       builtIn: true,
       updatedAt: now,
     },
@@ -533,12 +701,60 @@ export function createDefaultConnectors(): WorkspaceConnector[] {
   ];
 }
 
+const STOPPED_SUFFIX_RE = /\n*\*\(Stopped\)\*\s*$/i;
+
+export function sanitizeStoredRuns(runs: AgentRun[]): AgentRun[] {
+  if (!Array.isArray(runs)) return [];
+  const cleanedRuns: AgentRun[] = [];
+  for (const run of runs) {
+    if (!run || !Array.isArray(run.messages)) continue;
+    const nextMessages: AgentRun['messages'] = [];
+    for (const msg of run.messages) {
+      if (!msg || typeof msg !== 'object') continue;
+      const rawText = typeof msg.text === 'string' ? msg.text : '';
+      const trimmed = rawText.trim();
+      const isStoppedMarker =
+        msg.role === 'assistant' &&
+        (trimmed === 'Run stopped.' || trimmed === '*(Stopped)*' || trimmed === '');
+
+      if (isStoppedMarker) {
+        // Drop abandoned user prompt immediately preceding an empty/stopped turn
+        const prev = nextMessages[nextMessages.length - 1];
+        if (prev && prev.role === 'user') {
+          nextMessages.pop();
+        }
+        continue;
+      }
+
+      if (msg.role === 'assistant' && STOPPED_SUFFIX_RE.test(rawText)) {
+        const stripped = rawText.replace(STOPPED_SUFFIX_RE, '').trimEnd();
+        if (!stripped) {
+          const prev = nextMessages[nextMessages.length - 1];
+          if (prev && prev.role === 'user') nextMessages.pop();
+          continue;
+        }
+        nextMessages.push({ ...msg, text: stripped });
+        continue;
+      }
+
+      nextMessages.push(msg);
+    }
+
+    if (nextMessages.length === 0) continue;
+    cleanedRuns.push({
+      ...run,
+      messages: nextMessages,
+    });
+  }
+  return cleanedRuns;
+}
+
 export function loadStoredRuns(): AgentRun[] {
   try {
     const raw = localStorage.getItem(RUNS_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    return Array.isArray(parsed) ? sanitizeStoredRuns(parsed as AgentRun[]) : [];
   } catch {
     return [];
   }
@@ -614,9 +830,10 @@ export function loadStoredSubAgents(): WorkspaceSubAgent[] {
     const raw = localStorage.getItem(SUB_AGENTS_KEY);
     if (!raw) return createDefaultSubAgents();
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) && parsed.length > 0
-      ? parsed
-      : createDefaultSubAgents();
+    if (!Array.isArray(parsed) || parsed.length === 0) {
+      return createDefaultSubAgents();
+    }
+    return rebalanceAgentModels(parsed as WorkspaceSubAgent[]);
   } catch {
     return createDefaultSubAgents();
   }
@@ -759,7 +976,7 @@ export function loadStoredCodingRuns(): AgentRun[] {
     const raw = localStorage.getItem(CODING_RUNS_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    return Array.isArray(parsed) ? sanitizeStoredRuns(parsed as AgentRun[]) : [];
   } catch {
     return [];
   }
@@ -797,7 +1014,9 @@ export function loadStoredPersonas(): PersonaPreset[] {
     const raw = localStorage.getItem(PERSONAS_KEY);
     if (!raw) return createDefaultPersonas();
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) && parsed.length > 0 ? parsed : createDefaultPersonas();
+    if (!Array.isArray(parsed) || parsed.length === 0) return createDefaultPersonas();
+    const filtered = (parsed as PersonaPreset[]).filter((p) => p.id !== 'persona-architect');
+    return filtered.length > 0 ? filtered : createDefaultPersonas();
   } catch {
     return createDefaultPersonas();
   }
@@ -817,6 +1036,10 @@ export const DEFAULT_QUOTA_CONFIG: UsageQuotaConfig = {
   antigravityWeeklyTokens: 5_000_000,
   antigravityExternalRequests: 0,
   antigravityExternalTokens: 0,
+  geminiAppDailyRequests: 500,
+  geminiAppDailyTokens: 1_500_000,
+  geminiAppExternalRequests: 0,
+  geminiAppExternalTokens: 0,
 };
 
 export function loadStoredQuotaConfig(): UsageQuotaConfig {
@@ -831,6 +1054,10 @@ export function loadStoredQuotaConfig(): UsageQuotaConfig {
       antigravityWeeklyTokens: Number(parsed.antigravityWeeklyTokens) || DEFAULT_QUOTA_CONFIG.antigravityWeeklyTokens,
       antigravityExternalRequests: Number(parsed.antigravityExternalRequests) || 0,
       antigravityExternalTokens: Number(parsed.antigravityExternalTokens) || 0,
+      geminiAppDailyRequests: Number(parsed.geminiAppDailyRequests) || DEFAULT_QUOTA_CONFIG.geminiAppDailyRequests,
+      geminiAppDailyTokens: Number(parsed.geminiAppDailyTokens) || DEFAULT_QUOTA_CONFIG.geminiAppDailyTokens,
+      geminiAppExternalRequests: Number(parsed.geminiAppExternalRequests) || 0,
+      geminiAppExternalTokens: Number(parsed.geminiAppExternalTokens) || 0,
     };
   } catch {
     return DEFAULT_QUOTA_CONFIG;
@@ -881,6 +1108,8 @@ export function computeUsageSummary(records: UsageRecord[], quota: UsageQuotaCon
   let aiStudioTokens = 0;
   let antigravityRequests = quota.antigravityExternalRequests || 0;
   let antigravityTokens = quota.antigravityExternalTokens || 0;
+  let geminiAppRequests = quota.geminiAppExternalRequests || 0;
+  let geminiAppTokens = quota.geminiAppExternalTokens || 0;
 
   for (const r of records) {
     if (r.source === 'ai_studio' && r.date === today) {
@@ -889,6 +1118,9 @@ export function computeUsageSummary(records: UsageRecord[], quota: UsageQuotaCon
     } else if (r.source === 'antigravity' && r.weekKey === thisWeek) {
       antigravityRequests += r.requests;
       antigravityTokens += r.totalTokens;
+    } else if (r.source === 'gemini_app' && r.date === today) {
+      geminiAppRequests += r.requests;
+      geminiAppTokens += r.totalTokens;
     }
   }
 
@@ -899,10 +1131,18 @@ export function computeUsageSummary(records: UsageRecord[], quota: UsageQuotaCon
     aiStudioTokens,
     antigravityRequests,
     antigravityTokens,
-    mergedRequests: aiStudioRequests + antigravityRequests,
-    mergedTokens: aiStudioTokens + antigravityTokens,
-    mergedRequestLimit: quota.aiStudioDailyRequests + quota.antigravityWeeklyRequests,
-    mergedTokenLimit: quota.aiStudioDailyTokens + quota.antigravityWeeklyTokens,
+    geminiAppRequests,
+    geminiAppTokens,
+    mergedRequests: aiStudioRequests + antigravityRequests + geminiAppRequests,
+    mergedTokens: aiStudioTokens + antigravityTokens + geminiAppTokens,
+    mergedRequestLimit:
+      quota.aiStudioDailyRequests +
+      quota.antigravityWeeklyRequests +
+      (quota.geminiAppDailyRequests || DEFAULT_QUOTA_CONFIG.geminiAppDailyRequests),
+    mergedTokenLimit:
+      quota.aiStudioDailyTokens +
+      quota.antigravityWeeklyTokens +
+      (quota.geminiAppDailyTokens || DEFAULT_QUOTA_CONFIG.geminiAppDailyTokens),
   };
 }
 
@@ -1054,12 +1294,12 @@ export const MODEL_PRESETS: ModelPreset[] = [
     id: 'gemini-4-hydrogen',
     label: 'Gemini 4 Hydrogen',
     mode: 'model',
-    tier: 'paid',
+    tier: 'free',
     provider: 'google',
-    strengths: ['coding', 'fast'],
+    strengths: ['orchestrator', 'coding', 'fast'],
     contextWindow: 1_048_576,
     maxOutputTokens: 65_536,
-    description: 'Fast Flash-class model for extended coding and agentic loops.',
+    description: 'Default token-efficient orchestrator for standard coding and tool loops; escalates complex work to Helium.',
   },
   {
     id: 'gemini-4-argon',
@@ -1192,8 +1432,8 @@ export function classifyModelIdentity(modelId: string): {
 }
 
 export const DEFAULT_MODEL_CONFIG: ModelConfig = {
-  id: 'gemini-helium',
-  label: 'Gemini Helium',
+  id: 'gemini-4-hydrogen',
+  label: 'Gemini 4 Hydrogen',
   mode: 'model',
   thinkingLevel: 'auto',
   autoRouteEnabled: true,
@@ -1319,10 +1559,15 @@ export function formatRelativeTime(isoOrUnix: string | number): string {
   return `${Math.floor(diffSec / 86400)}d ago`;
 }
 
+export function formatCount(value: number): string {
+  if (!Number.isFinite(value)) return '0';
+  return Math.round(value).toLocaleString('en-US');
+}
+
 export function formatClockTime(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
-  return d.toLocaleTimeString([], {
+  return d.toLocaleTimeString('en-US', {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',

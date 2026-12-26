@@ -1,10 +1,12 @@
 import crypto from 'node:crypto';
 
 export const DEFAULT_HELIUM_TIMEOUT_MS = 180_000;
+export const DEFAULT_HYDROGEN_TIMEOUT_MS = 120_000;
 export const DEFAULT_FLASH_LITE_TIMEOUT_MS = 60_000;
 export const DEFAULT_MODEL_TIMEOUT_MS = 60_000;
 
 export const DEFAULT_HELIUM_IDLE_TIMEOUT_MS = 90_000;
+export const DEFAULT_HYDROGEN_IDLE_TIMEOUT_MS = 45_000;
 export const DEFAULT_FLASH_LITE_IDLE_TIMEOUT_MS = 30_000;
 export const DEFAULT_MODEL_IDLE_TIMEOUT_MS = 30_000;
 
@@ -65,6 +67,9 @@ export function getModelTimeoutMs(modelId: string, overrideMs?: number): number 
   if (lower.includes('helium')) {
     return envVal('HELIUM_TIMEOUT_MS') ?? DEFAULT_HELIUM_TIMEOUT_MS;
   }
+  if (lower.includes('hydrogen')) {
+    return envVal('HYDROGEN_TIMEOUT_MS') ?? DEFAULT_HYDROGEN_TIMEOUT_MS;
+  }
   if (lower.includes('flash-lite')) {
     return envVal('FLASH_LITE_TIMEOUT_MS') ?? DEFAULT_FLASH_LITE_TIMEOUT_MS;
   }
@@ -84,6 +89,9 @@ export function getModelIdleTimeoutMs(modelId: string, overrideMs?: number): num
   };
   if (lower.includes('helium')) {
     return envVal('HELIUM_IDLE_TIMEOUT_MS') ?? DEFAULT_HELIUM_IDLE_TIMEOUT_MS;
+  }
+  if (lower.includes('hydrogen')) {
+    return envVal('HYDROGEN_IDLE_TIMEOUT_MS') ?? DEFAULT_HYDROGEN_IDLE_TIMEOUT_MS;
   }
   if (lower.includes('flash-lite')) {
     return envVal('FLASH_LITE_IDLE_TIMEOUT_MS') ?? DEFAULT_FLASH_LITE_IDLE_TIMEOUT_MS;

@@ -2,6 +2,7 @@ import {
   AlertCircle,
   Check,
   CheckCircle2,
+  ChevronRight,
   ClipboardCopy,
   Download,
   ExternalLink,
@@ -20,9 +21,19 @@ import type {
   WorkspaceSubAgent,
 } from '../types';
 import { apiFetch } from '../utils/apiFetch';
+import { formatCount } from '../utils/workspace';
+
+interface QuickCodingActionItem {
+  id: string;
+  label: string;
+  disabled?: boolean;
+  onRun: () => void;
+}
 
 interface VibecodeToolsPanelProps {
   files: ProjectFile[];
+  activeFilePath?: string | null;
+  quickActions?: QuickCodingActionItem[];
   skills: WorkspaceSkill[];
   subAgents: WorkspaceSubAgent[];
   connectors: WorkspaceConnector[];
@@ -76,6 +87,8 @@ function validateHttpUrl(raw: string): string | null {
 
 export function VibecodeToolsPanel({
   files,
+  activeFilePath,
+  quickActions,
   skills,
   subAgents,
   connectors,
@@ -143,7 +156,7 @@ export function VibecodeToolsPanel({
         onUpdateConnector(conn.id, {
           lastTestedAt: new Date().toISOString(),
           lastStatus: 'ok',
-          lastMessage: `HTTP ${data.status} · ${data.elapsedMs}ms`,
+          lastMessage: `HTTP ${data.status} (${formatCount(Number(data.elapsedMs) || 0)}ms)`,
         });
       } else {
         onUpdateConnector(conn.id, {
@@ -199,7 +212,7 @@ export function VibecodeToolsPanel({
     setConnName('');
     setConnUrl('');
     setConnDesc('');
-    onShowToast('ok', `Connected ${name} to Helium.`);
+    onShowToast('ok', `Connected ${name}.`);
   };
 
   const handleImportGitHub = async (e: FormEvent) => {
@@ -230,7 +243,7 @@ export function VibecodeToolsPanel({
         onImportFiles(imported, data.repo || ghRepo.trim());
         setGhFeedback({
           kind: 'ok',
-          text: `Imported ${imported.length} files into Vibecode.`,
+          text: `Imported ${imported.length} files into workspace.`,
         });
         setGhRepo('');
         setGhSubdir('');
@@ -306,7 +319,7 @@ export function VibecodeToolsPanel({
       '## Project files',
       ...files.map((f) => `- \`${f.path}\` (${f.language})`),
       '',
-      '## Active Helium tools',
+      '## Active workspace tools',
       ...(activeConnNames.length > 0 ? activeConnNames.map((n) => `- ${n}`) : ['- None']),
       '',
       '## Active skills',
@@ -325,17 +338,48 @@ export function VibecodeToolsPanel({
     onShowToast('ok', 'Downloaded AGENTS.md.');
   };
 
+  const enabledAgentCount = subAgents.filter((a) => a.enabled).length;
+
   return (
     <div className="flex-1 min-h-0 overflow-y-auto bg-canvas divide-y divide-hairline">
-      <section className="p-4 space-y-3">
-        <div className="flex items-baseline justify-between gap-2">
-          <h2 className="text-xs font-semibold text-text">Helium coding tools</h2>
-          <span className="font-mono text-[11px] text-muted tabular-nums">
-            {activeCount} active
+      {quickActions && quickActions.length > 0 && (
+        <details className="group">
+          <summary className="px-4 py-3 flex items-center justify-between gap-2 cursor-pointer select-none list-none hover:bg-raised/40 transition-colors">
+            <span className="flex items-center gap-1.5 text-xs font-semibold text-text">
+              <ChevronRight className="w-3.5 h-3.5 text-muted transition-transform group-open:rotate-90" />
+              <span>Quick coding actions</span>
+            </span>
+            <span className="font-mono text-[11px] text-muted truncate max-w-[140px]">
+              {activeFilePath ?? 'No file'}
+            </span>
+          </summary>
+          <div className="px-4 pb-3 flex flex-wrap gap-1.5">
+            {quickActions.map((action) => (
+              <button
+                key={action.id}
+                type="button"
+                disabled={action.disabled}
+                onClick={action.onRun}
+                className="flex-1 min-w-[96px] h-8 px-2.5 rounded-md border border-hairline bg-panel hover:bg-raised disabled:opacity-40 text-xs font-medium text-text transition-colors whitespace-nowrap cursor-pointer"
+              >
+                {action.label}
+              </button>
+            ))}
+          </div>
+        </details>
+      )}
+      <details open className="group">
+        <summary className="px-4 py-3 flex items-center justify-between gap-2 cursor-pointer select-none list-none hover:bg-raised/40 transition-colors">
+          <span className="flex items-center gap-1.5 text-xs font-semibold text-text">
+            <ChevronRight className="w-3.5 h-3.5 text-muted transition-transform group-open:rotate-90" />
+            <span>Active coding tools</span>
           </span>
-        </div>
+          <span className="font-mono text-[11px] text-muted tabular-nums">
+            {formatCount(activeCount)} active
+          </span>
+        </summary>
 
-        <ul className="divide-y divide-hairline">
+        <ul className="px-4 pb-3 divide-y divide-hairline">
           {[...codingBuiltins, ...customConnectors].map((conn) => (
             <li key={conn.id} className="py-2.5 first:pt-0 last:pb-0 space-y-1.5">
               <div className="flex items-start justify-between gap-2">
@@ -400,11 +444,19 @@ export function VibecodeToolsPanel({
             </li>
           ))}
         </ul>
-      </section>
+      </details>
 
-      <section className="p-4 space-y-3">
-        <h2 className="text-xs font-semibold text-text">Quick-connect developer APIs</h2>
-        <div className="grid grid-cols-2 gap-1.5">
+      <details className="group">
+        <summary className="px-4 py-3 flex items-center justify-between gap-2 cursor-pointer select-none list-none hover:bg-raised/40 transition-colors">
+          <span className="flex items-center gap-1.5 text-xs font-semibold text-text">
+            <ChevronRight className="w-3.5 h-3.5 text-muted transition-transform group-open:rotate-90" />
+            <span>Developer API presets</span>
+          </span>
+          <span className="font-mono text-[11px] text-muted tabular-nums">
+            {formatCount(DEVELOPER_API_PRESETS.length)}
+          </span>
+        </summary>
+        <div className="px-4 pb-3 grid grid-cols-2 gap-1.5">
           {DEVELOPER_API_PRESETS.map((preset) => {
             const added = customConnectors.some((c) => c.endpointUrl === preset.endpointUrl);
             return (
@@ -413,7 +465,7 @@ export function VibecodeToolsPanel({
                 type="button"
                 disabled={added}
                 onClick={() => handleAddPreset(preset)}
-                className="h-9 px-2.5 rounded-md border border-hairline bg-panel hover:bg-raised disabled:opacity-55 flex items-center justify-between gap-1.5 text-left transition-colors cursor-pointer"
+                className="h-8 px-2.5 rounded-md border border-hairline bg-panel hover:bg-raised disabled:opacity-55 flex items-center justify-between gap-1.5 text-left transition-colors cursor-pointer"
               >
                 <span className="text-[11px] font-medium text-text truncate">
                   {preset.name}
@@ -427,88 +479,100 @@ export function VibecodeToolsPanel({
             );
           })}
         </div>
-      </section>
+      </details>
 
-      <section className="p-4 space-y-3">
-        <h2 className="text-xs font-semibold text-text">Connect custom HTTP tool</h2>
-        <form onSubmit={handleAddCustomConnector} className="space-y-2">
+      <details className="group">
+        <summary className="px-4 py-3 flex items-center justify-between gap-2 cursor-pointer select-none list-none hover:bg-raised/40 transition-colors">
+          <span className="flex items-center gap-1.5 text-xs font-semibold text-text">
+            <ChevronRight className="w-3.5 h-3.5 text-muted transition-transform group-open:rotate-90" />
+            <span>Custom HTTP tool</span>
+          </span>
+        </summary>
+        <form onSubmit={handleAddCustomConnector} className="px-4 pb-3 space-y-2">
           <input
             type="text"
             value={connName}
             onChange={(e) => setConnName(e.target.value)}
             placeholder="Tool name (e.g. Docs JSON API)"
-            className="w-full h-9 px-3 text-xs rounded-md border border-hairline bg-panel text-text placeholder:text-muted focus:outline-none focus:border-focus-ring focus:ring-1 focus:ring-focus-ring"
+            className="w-full h-8 px-3 text-xs rounded-md border border-hairline bg-panel text-text placeholder:text-muted focus:outline-none focus:border-focus-ring focus:ring-1 focus:ring-focus-ring"
           />
           <input
             type="text"
             value={connUrl}
             onChange={(e) => setConnUrl(e.target.value)}
             placeholder="https://api.example.com/v1/..."
-            className="w-full h-9 px-3 text-xs font-mono rounded-md border border-hairline bg-panel text-text placeholder:text-muted focus:outline-none focus:border-focus-ring focus:ring-1 focus:ring-focus-ring"
+            className="w-full h-8 px-3 text-xs font-mono rounded-md border border-hairline bg-panel text-text placeholder:text-muted focus:outline-none focus:border-focus-ring focus:ring-1 focus:ring-focus-ring"
           />
           <input
             type="text"
             value={connDesc}
             onChange={(e) => setConnDesc(e.target.value)}
             placeholder="Description (optional)"
-            className="w-full h-9 px-3 text-xs rounded-md border border-hairline bg-panel text-text placeholder:text-muted focus:outline-none focus:border-focus-ring focus:ring-1 focus:ring-focus-ring"
+            className="w-full h-8 px-3 text-xs rounded-md border border-hairline bg-panel text-text placeholder:text-muted focus:outline-none focus:border-focus-ring focus:ring-1 focus:ring-focus-ring"
           />
           {connError && <p className="text-[11px] text-error">{connError}</p>}
           <button
             type="submit"
-            className="w-full h-9 rounded-md bg-primary text-on-primary text-xs font-medium inline-flex items-center justify-center gap-1.5 hover:opacity-90 transition-opacity cursor-pointer"
+            className="w-full h-8 rounded-md bg-primary text-on-primary text-xs font-medium inline-flex items-center justify-center gap-1.5 hover:opacity-90 transition-opacity cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>Connect tool to Helium</span>
+            <span>Connect HTTP tool</span>
           </button>
         </form>
-      </section>
+      </details>
 
-      <section className="p-4 space-y-3">
-        <div className="flex items-center gap-2">
-          <FolderGit2 className="w-4 h-4 text-muted shrink-0" />
-          <h2 className="text-xs font-semibold text-text">Import GitHub repository</h2>
-        </div>
-        <form onSubmit={handleImportGitHub} className="space-y-2">
+      <details className="group">
+        <summary className="px-4 py-3 flex items-center justify-between gap-2 cursor-pointer select-none list-none hover:bg-raised/40 transition-colors">
+          <span className="flex items-center gap-1.5 text-xs font-semibold text-text">
+            <ChevronRight className="w-3.5 h-3.5 text-muted transition-transform group-open:rotate-90" />
+            <FolderGit2 className="w-3.5 h-3.5 text-muted shrink-0" />
+            <span>Import GitHub repo</span>
+          </span>
+        </summary>
+        <form onSubmit={handleImportGitHub} className="px-4 pb-3 space-y-2">
           <div className="grid grid-cols-5 gap-1.5">
             <input
               type="text"
               value={ghRepo}
               onChange={(e) => setGhRepo(e.target.value)}
               placeholder="owner/repo"
-              className="col-span-3 h-9 px-3 text-xs font-mono rounded-md border border-hairline bg-panel text-text placeholder:text-muted focus:outline-none focus:border-focus-ring focus:ring-1 focus:ring-focus-ring"
+              className="col-span-3 h-8 px-3 text-xs font-mono rounded-md border border-hairline bg-panel text-text placeholder:text-muted focus:outline-none focus:border-focus-ring focus:ring-1 focus:ring-focus-ring"
             />
             <input
               type="text"
               value={ghSubdir}
               onChange={(e) => setGhSubdir(e.target.value)}
               placeholder="subdir"
-              className="col-span-2 h-9 px-3 text-xs font-mono rounded-md border border-hairline bg-panel text-text placeholder:text-muted focus:outline-none focus:border-focus-ring focus:ring-1 focus:ring-focus-ring"
+              className="col-span-2 h-8 px-3 text-xs font-mono rounded-md border border-hairline bg-panel text-text placeholder:text-muted focus:outline-none focus:border-focus-ring focus:ring-1 focus:ring-focus-ring"
             />
           </div>
           <button
             type="submit"
             disabled={ghLoading || !ghRepo.trim()}
-            className="w-full h-9 rounded-md bg-raised border border-hairline text-xs font-medium text-text hover:border-muted disabled:opacity-40 inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+            className="w-full h-8 rounded-md bg-raised border border-hairline text-xs font-medium text-text hover:border-muted disabled:opacity-40 inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
           >
             {ghLoading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-            <span>Import into Vibecode</span>
+            <span>Import files</span>
           </button>
           {ghFeedback && (
-            <p
-              className={`text-[11px] ${
-                ghFeedback.kind === 'ok' ? 'text-success' : 'text-error'
-              }`}
-            >
+            <p className={`text-[11px] ${ghFeedback.kind === 'ok' ? 'text-success' : 'text-error'}`}>
               {ghFeedback.text}
             </p>
           )}
         </form>
-      </section>
+      </details>
 
-      <section className="p-4 space-y-3">
-        <h2 className="text-xs font-semibold text-text">Sub-agents and skills</h2>
-        <div className="space-y-2.5">
+      <details className="group">
+        <summary className="px-4 py-3 flex items-center justify-between gap-2 cursor-pointer select-none list-none hover:bg-raised/40 transition-colors">
+          <span className="flex items-center gap-1.5 text-xs font-semibold text-text">
+            <ChevronRight className="w-3.5 h-3.5 text-muted transition-transform group-open:rotate-90" />
+            <span>Sub-agents & skills</span>
+          </span>
+          <span className="font-mono text-[11px] text-muted tabular-nums">
+            {formatCount(enabledAgentCount)}/{formatCount(subAgents.length)}
+          </span>
+        </summary>
+        <div className="px-4 pb-3 space-y-2.5">
           <div className="space-y-1.5">
             <span className="text-[11px] text-muted">Sub-agents</span>
             <div className="flex flex-wrap gap-1.5">
@@ -517,7 +581,7 @@ export function VibecodeToolsPanel({
                   key={agent.id}
                   type="button"
                   onClick={() => onToggleSubAgent(agent.id)}
-                  className={`h-8 px-2.5 rounded-md border text-[11px] font-medium cursor-pointer transition-colors ${
+                  className={`h-7 px-2.5 rounded-md border text-[11px] font-medium cursor-pointer transition-colors ${
                     agent.enabled
                       ? 'bg-raised border-hairline text-success'
                       : 'bg-panel border-hairline text-muted hover:text-text'
@@ -536,7 +600,7 @@ export function VibecodeToolsPanel({
                   key={skill.id}
                   type="button"
                   onClick={() => onToggleSkill(skill.id)}
-                  className={`h-8 px-2.5 rounded-md border text-[11px] font-medium cursor-pointer transition-colors ${
+                  className={`h-7 px-2.5 rounded-md border text-[11px] font-medium cursor-pointer transition-colors ${
                     skill.enabled
                       ? 'bg-raised border-hairline text-text'
                       : 'bg-panel border-hairline text-muted hover:text-text'
@@ -548,109 +612,121 @@ export function VibecodeToolsPanel({
             </div>
           </div>
         </div>
-      </section>
+      </details>
 
-      <section className="p-4 space-y-3">
-        <div className="space-y-0.5">
-          <h2 className="text-xs font-semibold text-text">External AI editors</h2>
+      <details className="group">
+        <summary className="px-4 py-3 flex items-center justify-between gap-2 cursor-pointer select-none list-none hover:bg-raised/40 transition-colors">
+          <span className="flex items-center gap-1.5 text-xs font-semibold text-text">
+            <ChevronRight className="w-3.5 h-3.5 text-muted transition-transform group-open:rotate-90" />
+            <span>External AI context</span>
+          </span>
+        </summary>
+        <div className="px-4 pb-3 space-y-2.5">
           <p className="text-[11px] text-muted leading-snug">
-            Export context for Cursor, Claude Code, Windsurf, Codex, or VS Code.
+            Export context for external editors or CLI agents.
           </p>
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={handleCopyContext}
+              className="h-8 px-3 rounded-md bg-panel border border-hairline text-xs font-medium text-text hover:bg-raised inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+            >
+              {copiedContext ? (
+                <Check className="w-3.5 h-3.5 text-success" />
+              ) : (
+                <ClipboardCopy className="w-3.5 h-3.5" />
+              )}
+              <span>{copiedContext ? 'Copied' : 'Copy context'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleDownloadAgentsMd}
+              className="h-8 px-3 rounded-md bg-panel border border-hairline text-xs font-medium text-text hover:bg-raised inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>AGENTS.md</span>
+            </button>
+          </div>
         </div>
-        <div className="grid grid-cols-2 gap-1.5">
-          <button
-            type="button"
-            onClick={handleCopyContext}
-            className="h-9 px-3 rounded-md bg-panel border border-hairline text-xs font-medium text-text hover:bg-raised inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-          >
-            {copiedContext ? (
-              <Check className="w-3.5 h-3.5 text-success" />
-            ) : (
-              <ClipboardCopy className="w-3.5 h-3.5" />
-            )}
-            <span>{copiedContext ? 'Copied' : 'Copy context'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleDownloadAgentsMd}
-            className="h-9 px-3 rounded-md bg-panel border border-hairline text-xs font-medium text-text hover:bg-raised inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>AGENTS.md</span>
-          </button>
-        </div>
-      </section>
+      </details>
 
-      <section className="p-4 space-y-3">
-        <h2 className="text-xs font-semibold text-text">Saved tool links</h2>
-        {toolLinks.length > 0 && (
-          <ul className="divide-y divide-hairline">
-            {toolLinks.map((link) => (
-              <li key={link.id} className="py-2 first:pt-0 flex items-center justify-between gap-2">
-                <a
-                  href={link.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="min-w-0 flex-1 flex items-center gap-2 text-xs text-text hover:text-agent-active transition-colors"
-                >
-                  <ExternalLink className="w-3.5 h-3.5 text-muted shrink-0" />
-                  <span className="truncate">{link.name}</span>
-                  <span aria-hidden="true" className="text-muted">·</span>
-                  <span className="text-[11px] text-muted shrink-0">
-                    {link.category}
-                  </span>
-                </a>
-                <button
-                  type="button"
-                  onClick={() => onDeleteToolLink(link.id)}
-                  title={`Remove ${link.name}`}
-                  className="p-1 text-muted hover:text-error cursor-pointer shrink-0"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-        <form onSubmit={handleAddToolLink} className="space-y-2">
-          <div className="grid grid-cols-3 gap-1.5">
+      <details className="group">
+        <summary className="px-4 py-3 flex items-center justify-between gap-2 cursor-pointer select-none list-none hover:bg-raised/40 transition-colors">
+          <span className="flex items-center gap-1.5 text-xs font-semibold text-text">
+            <ChevronRight className="w-3.5 h-3.5 text-muted transition-transform group-open:rotate-90" />
+            <span>Saved tool links</span>
+          </span>
+          <span className="font-mono text-[11px] text-muted tabular-nums">
+            {formatCount(toolLinks.length)}
+          </span>
+        </summary>
+        <div className="px-4 pb-3 space-y-2.5">
+          {toolLinks.length > 0 && (
+            <ul className="divide-y divide-hairline">
+              {toolLinks.map((link) => (
+                <li key={link.id} className="py-1.5 first:pt-0 flex items-center justify-between gap-2">
+                  <a
+                    href={link.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="min-w-0 flex-1 flex items-center gap-2 text-xs text-text hover:text-agent-active transition-colors"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5 text-muted shrink-0" />
+                    <span className="truncate">{link.name}</span>
+                    <span className="text-[11px] text-muted shrink-0">{link.category}</span>
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => onDeleteToolLink(link.id)}
+                    title={`Remove ${link.name}`}
+                    className="p-1 text-muted hover:text-error cursor-pointer shrink-0"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <form onSubmit={handleAddToolLink} className="space-y-2">
+            <div className="grid grid-cols-3 gap-1.5">
+              <input
+                type="text"
+                value={linkName}
+                onChange={(e) => setLinkName(e.target.value)}
+                placeholder="Tool name"
+                className="col-span-2 h-8 px-2.5 text-xs rounded-md border border-hairline bg-panel text-text placeholder:text-muted focus:outline-none focus:border-focus-ring focus:ring-1 focus:ring-focus-ring"
+              />
+              <select
+                aria-label="Tool category"
+                value={linkCategory}
+                onChange={(e) => setLinkCategory(e.target.value)}
+                className="h-8 px-2 text-xs rounded-md border border-hairline bg-panel text-text focus:outline-none focus:border-focus-ring focus:ring-1 focus:ring-focus-ring"
+              >
+                <option value="Editor">Editor</option>
+                <option value="Docs">Docs</option>
+                <option value="Repo">Repo</option>
+                <option value="Deploy">Deploy</option>
+                <option value="Local">Local</option>
+              </select>
+            </div>
             <input
               type="text"
-              value={linkName}
-              onChange={(e) => setLinkName(e.target.value)}
-              placeholder="Tool name"
-              className="col-span-2 h-9 px-3 text-xs rounded-md border border-hairline bg-panel text-text placeholder:text-muted focus:outline-none focus:border-focus-ring focus:ring-1 focus:ring-focus-ring"
+              value={linkUrl}
+              onChange={(e) => setLinkUrl(e.target.value)}
+              placeholder="https://... or http://localhost:..."
+              className="w-full h-8 px-2.5 text-xs font-mono rounded-md border border-hairline bg-panel text-text placeholder:text-muted focus:outline-none focus:border-focus-ring focus:ring-1 focus:ring-focus-ring"
             />
-            <select
-              aria-label="Tool category"
-              value={linkCategory}
-              onChange={(e) => setLinkCategory(e.target.value)}
-              className="h-9 px-2 text-xs rounded-md border border-hairline bg-panel text-text focus:outline-none focus:border-focus-ring focus:ring-1 focus:ring-focus-ring"
+            {linkError && <p className="text-[11px] text-error">{linkError}</p>}
+            <button
+              type="submit"
+              className="w-full h-8 rounded-md bg-raised border border-hairline text-xs font-medium text-text hover:border-muted inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
             >
-              <option value="Editor">Editor</option>
-              <option value="Docs">Docs</option>
-              <option value="Repo">Repo</option>
-              <option value="Deploy">Deploy</option>
-              <option value="Local">Local</option>
-            </select>
-          </div>
-          <input
-            type="text"
-            value={linkUrl}
-            onChange={(e) => setLinkUrl(e.target.value)}
-            placeholder="https://... or http://localhost:..."
-            className="w-full h-9 px-3 text-xs font-mono rounded-md border border-hairline bg-panel text-text placeholder:text-muted focus:outline-none focus:border-focus-ring focus:ring-1 focus:ring-focus-ring"
-          />
-          {linkError && <p className="text-[11px] text-error">{linkError}</p>}
-          <button
-            type="submit"
-            className="w-full h-9 rounded-md bg-raised border border-hairline text-xs font-medium text-text hover:border-muted inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Save tool link</span>
-          </button>
-        </form>
-      </section>
+              <Plus className="w-3.5 h-3.5" />
+              <span>Save tool link</span>
+            </button>
+          </form>
+        </div>
+      </details>
     </div>
   );
 }

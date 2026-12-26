@@ -112,10 +112,10 @@ export function LiveFeedView({
       const subtitle = `Live snapshot fetched ${new Date().toUTCString()}`;
       const sections = subset.map((story, idx) => ({
         heading: `${idx + 1}. ${story.title}`,
-        meta: `${story.score} points · ${story.descendants} comments · by ${story.by}${story.domain ? ` · ${story.domain}` : ''}`,
+        meta: `${story.score.toLocaleString('en-US')} points | ${story.descendants.toLocaleString('en-US')} comments | by ${story.by}${story.domain ? ` | ${story.domain}` : ''}`,
         body:
           story.text ||
-          `Published on ${story.domain || 'news.ycombinator.com'} with ${story.score} upvotes and ${story.descendants} comments in the active Hacker News discussion.`,
+          `Published on ${story.domain || 'news.ycombinator.com'} with ${story.score.toLocaleString('en-US')} upvotes and ${story.descendants.toLocaleString('en-US')} comments in the active Hacker News discussion.`,
         link: story.url || story.hnUrl,
       }));
 
@@ -170,8 +170,8 @@ export function LiveFeedView({
             </h1>
             <p className="text-xs text-muted mt-1">
               {source === 'hn'
-                ? `Live Hacker News stories${fetchedAt ? ` · Updated ${formatRelativeTime(fetchedAt)}` : ''}`
-                : `Workspace run stream (${runs.length} recorded)`}
+                ? `Live Hacker News stories${fetchedAt ? ` | Updated ${formatRelativeTime(fetchedAt)}` : ''}`
+                : `Workspace run stream (${runs.length.toLocaleString('en-US')} recorded)`}
             </p>
           </div>
 
@@ -227,7 +227,7 @@ export function LiveFeedView({
                 ))}
               </div>
               <span className="font-mono text-xs text-muted tabular-nums">
-                {filteredRuns.length} {filteredRuns.length === 1 ? 'run' : 'runs'}
+                {filteredRuns.length.toLocaleString('en-US')} {filteredRuns.length === 1 ? 'run' : 'runs'}
               </span>
             </div>
 
@@ -258,7 +258,7 @@ export function LiveFeedView({
                           {run.title}
                         </span>
                         <span className="font-mono text-xs text-muted tabular-nums">
-                          {run.messages.length} msgs · {stepCount} steps ·{' '}
+                          {run.messages.length.toLocaleString('en-US')} msgs | {stepCount.toLocaleString('en-US')} steps |{' '}
                           {formatRelativeTime(run.updatedAt)}
                         </span>
                       </div>
@@ -417,16 +417,16 @@ export function LiveFeedView({
                               {story.domain && (
                                 <>
                                   <span className="truncate max-w-[180px]">{story.domain}</span>
-                                  <span aria-hidden="true">·</span>
+                                  <span aria-hidden="true">|</span>
                                 </>
                               )}
                               <span>by {story.by}</span>
-                              <span aria-hidden="true">·</span>
+                              <span aria-hidden="true">|</span>
                               <span>{formatRelativeTime(story.time)}</span>
                             </div>
                           </td>
                           <td className="py-3 px-3 text-right font-mono text-xs tabular-nums text-text align-top">
-                            {story.score}
+                            {story.score.toLocaleString('en-US')}
                           </td>
                           <td className="py-3 px-3 text-right font-mono text-xs tabular-nums align-top">
                             <a
@@ -435,7 +435,7 @@ export function LiveFeedView({
                               rel="noopener noreferrer"
                               className="text-muted hover:text-agent-active hover:underline"
                             >
-                              {story.descendants}
+                              {story.descendants.toLocaleString('en-US')}
                             </a>
                           </td>
                           <td className="py-3 pl-3 pr-4 text-right align-top">

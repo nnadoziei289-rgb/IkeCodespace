@@ -1,6 +1,7 @@
 import { Check, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { PersonaPreset, ThinkingLevel } from '../types';
+import { formatCount } from '../utils/workspace';
 
 interface PersonasPanelProps {
   personas: PersonaPreset[];
@@ -26,8 +27,8 @@ export function PersonasPanel({
   const [description, setDescription] = useState('');
   const [instructions, setInstructions] = useState('');
   const [temperature, setTemperature] = useState(0.2);
-  const [maxOutputTokens, setMaxOutputTokens] = useState(8192);
-  const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel>('high');
+  const [maxOutputTokens, setMaxOutputTokens] = useState(4096);
+  const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel>('medium');
   const [savedFlash, setSavedFlash] = useState(false);
 
   useEffect(() => {
@@ -46,10 +47,10 @@ export function PersonasPanel({
     onCreatePersona({
       id,
       name: 'New Persona',
-      description: 'Custom coding persona with tuned parameters.',
+      description: 'Focused coding persona with balanced token budget.',
       instructions: 'Be direct, concise, and technically precise.',
       temperature: 0.2,
-      maxOutputTokens: 8192,
+      maxOutputTokens: 4096,
       thinkingLevel: 'medium',
       updatedAt: new Date().toISOString(),
     });
@@ -114,7 +115,7 @@ export function PersonasPanel({
                 >
                   <div className="text-xs font-medium text-text truncate">{persona.name}</div>
                   <div className="font-mono text-[11px] text-muted mt-0.5 tabular-nums">
-                    T {persona.temperature} · {persona.maxOutputTokens.toLocaleString()} tok · {persona.thinkingLevel}
+                    T {persona.temperature.toFixed(2)} | {formatCount(persona.maxOutputTokens)} tok | {persona.thinkingLevel}
                   </div>
                 </button>
               </li>

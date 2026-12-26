@@ -477,7 +477,7 @@ export function CodeEditorPane({
                   </div>
                   <span className="font-mono text-xs text-muted tabular-nums shrink-0">
                     {formatBytes(activeArtifact.sizeBytes)}
-                    {activeArtifact.subAgentName ? ` · via ${activeArtifact.subAgentName}` : ''}
+                    {activeArtifact.subAgentName ? ` | via ${activeArtifact.subAgentName}` : ''}
                   </span>
                 </div>
                 <div className="space-y-1">

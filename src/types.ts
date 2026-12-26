@@ -145,7 +145,7 @@ export interface UsageRecord {
   id: string;
   date: string;
   weekKey: string;
-  source: 'ai_studio' | 'antigravity';
+  source: 'ai_studio' | 'antigravity' | 'gemini_app';
   modelId: string;
   requests: number;
   inputTokens: number;
@@ -161,6 +161,10 @@ export interface UsageQuotaConfig {
   antigravityWeeklyTokens: number;
   antigravityExternalRequests: number;
   antigravityExternalTokens: number;
+  geminiAppDailyRequests: number;
+  geminiAppDailyTokens: number;
+  geminiAppExternalRequests: number;
+  geminiAppExternalTokens: number;
 }
 
 export interface SavedDiffRecord {
@@ -341,7 +345,7 @@ export interface ModelVerificationRecord {
 export interface ModelCapabilityEntry {
   id: string;
   provider: ModelProvider;
-  costTier: 'free_tier' | 'free_rotating' | 'local';
+  costTier: 'free_tier' | 'free_rotating' | 'local' | 'paid';
   contextWindow: number;
   supportsTools: boolean;
   supportsMultimodal: boolean;

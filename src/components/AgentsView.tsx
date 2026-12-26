@@ -15,8 +15,13 @@ import type {
   WorkspaceSubAgent,
 } from '../types';
 import {
+  formatCount,
   formatRelativeTime,
+  getTokenPoolId,
+  getTokenPoolLabel,
+  MAX_SIMULTANEOUS_AGENTS_PER_MODEL,
   MODEL_PRESETS,
+  rebalanceAgentModels,
   SUB_AGENT_PERMISSIONS,
 } from '../utils/workspace';
 import { PersonasPanel } from './PersonasPanel';
@@ -167,6 +172,72 @@ export function AgentsView({
 
   const enabledCount = subAgents.filter((a) => a.enabled).length;
 
+  const { modelLoadMap, poolLoadMap } = useMemo(() => {
+    const counts = new Map<string, number>();
+    const pools = new Map<string, number>();
+    for (const a of subAgents) {
+      if (!a.enabled) continue;
+      const m = a.modelId || workspaceModelId;
+      counts.set(m, (counts.get(m) ?? 0) + 1);
+      const p = getTokenPoolId(m);
+      pools.set(p, (pools.get(p) ?? 0) + 1);
+    }
+    return { modelLoadMap: counts, poolLoadMap: pools };
+  }, [subAgents, workspaceModelId]);
+
+  const overloadedModels = useMemo(() => {
+    const issues: string[] = [];
+    for (const [id, count] of modelLoadMap.entries()) {
+      if (count > MAX_SIMULTANEOUS_AGENTS_PER_MODEL) {
+        issues.push(`${id} (${count})`);
+      }
+    }
+    const googleCount = poolLoadMap.get('google_ai_studio') ?? 0;
+    if (googleCount > 1) {
+      issues.push(`Google AI Studio pool (${googleCount} agents)`);
+    }
+    return issues;
+  }, [modelLoadMap, poolLoadMap]);
+
+  const selectedModelForDraft =
+    draftModelSelect === 'default'
+      ? workspaceModelId
+      : draftModelSelect === 'custom'
+        ? draftCustomModel.trim() || workspaceModelId
+        : draftModelSelect;
+
+  const { draftProjectedCount, draftProjectedPoolCount } = useMemo(() => {
+    if (!activeAgent || !activeAgent.enabled) {
+      return { draftProjectedCount: 0, draftProjectedPoolCount: 0 };
+    }
+    let others = 0;
+    let poolOthers = 0;
+    const draftPool = getTokenPoolId(selectedModelForDraft);
+    for (const a of subAgents) {
+      if (a.id === activeAgent.id || !a.enabled) continue;
+      const m = a.modelId || workspaceModelId;
+      if (m === selectedModelForDraft) others += 1;
+      if (getTokenPoolId(m) === draftPool) poolOthers += 1;
+    }
+    return {
+      draftProjectedCount: others + 1,
+      draftProjectedPoolCount: poolOthers + 1,
+    };
+  }, [activeAgent, subAgents, workspaceModelId, selectedModelForDraft]);
+
+  const handleBalanceModels = () => {
+    const balanced = rebalanceAgentModels(subAgents);
+    for (const next of balanced) {
+      const prev = subAgents.find((a) => a.id === next.id);
+      if (prev && prev.modelId !== next.modelId) {
+        onUpdateSubAgent(next.id, {
+          modelId: next.modelId,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+    }
+  };
+
   return (
     <main className="flex flex-1 min-h-0 flex-col overflow-hidden bg-canvas">
       <div className="h-11 px-4 border-b border-hairline bg-panel flex items-center gap-4 shrink-0">
@@ -210,10 +281,20 @@ export function AgentsView({
             <div>
               <h1 className="text-[15px] font-medium text-text">The Shadow 5</h1>
               <p className="font-mono text-[11px] tabular-nums text-muted mt-0.5">
-                Shadow Swarm orchestrator
+                Pool-segregated | max {MAX_SIMULTANEOUS_AGENTS_PER_MODEL}/model
               </p>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
+              {overloadedModels.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleBalanceModels}
+                  title={`Rebalance: ${overloadedModels.join(', ')}`}
+                  className="h-8 px-2.5 inline-flex items-center text-[11px] font-medium text-warning bg-raised border border-hairline rounded hover:border-muted cursor-pointer"
+                >
+                  Balance
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onResetDefaults}
@@ -276,7 +357,10 @@ export function AgentsView({
                       </span>
                     </div>
                     <div className="font-mono text-[11px] tabular-nums text-muted mt-0.5 truncate">
-                      {agent.modelId || workspaceModelId} · think:{agent.thinkingLevel ?? 'auto'} · {agent.toolPermissions.length} tools
+                      {agent.modelId || workspaceModelId} | think: {agent.thinkingLevel ?? 'auto'} | {formatCount(agent.toolPermissions.length)} tools
+                    </div>
+                    <div className="text-[10px] text-muted/80 mt-0.5 truncate">
+                      {getTokenPoolLabel(agent.modelId || workspaceModelId)}
                     </div>
                   </div>
                   <button
@@ -468,11 +552,22 @@ export function AgentsView({
                     type="text"
                     value={draftCustomModel}
                     onChange={(e) => setDraftCustomModel(e.target.value)}
-                    placeholder="gemini-helium"
+                    placeholder="gemini-4-hydrogen"
                     className="h-9 px-3 rounded bg-panel border border-hairline font-mono text-xs text-text focus:outline-none focus:border-focus-ring focus:ring-1 focus:ring-focus-ring"
                   />
                 </div>
               )}
+              {draftProjectedCount > MAX_SIMULTANEOUS_AGENTS_PER_MODEL && (
+                <p className="sm:col-span-2 text-xs text-warning">
+                  {selectedModelForDraft} is already assigned to {draftProjectedCount} enabled agents. Runtime balancer caps simultaneous roles at {MAX_SIMULTANEOUS_AGENTS_PER_MODEL} per model unless distinct models are unavailable.
+                </p>
+              )}
+              {getTokenPoolId(selectedModelForDraft) === 'google_ai_studio' &&
+                draftProjectedPoolCount > 1 && (
+                  <p className="sm:col-span-2 text-xs text-warning">
+                    {draftProjectedPoolCount} enabled agents share the Google AI Studio token pool. Segregate specialist agents to non-Gemini pools to preserve quota.
+                  </p>
+                )}
             </div>
 
             <div className="flex flex-col gap-2">

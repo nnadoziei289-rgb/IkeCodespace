@@ -1,4 +1,4 @@
-import { Download, Moon, RefreshCw, Sun, Upload, X } from 'lucide-react';
+import { ChevronRight, Download, Moon, RefreshCw, Sun, Upload, X } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import type {
   BackendAvailability,
@@ -17,9 +17,10 @@ import {
   computeUsageSummary,
   DEFAULT_MODEL_CONFIG,
   DEFAULT_QUOTA_CONFIG,
-  formatRelativeTime,
+  formatCount,
   formatTokenCount,
   MODEL_PRESETS,
+  ORCHESTRATION_MODEL_ORDER,
 } from '../utils/workspace';
 import { apiFetch } from '../utils/apiFetch';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -198,6 +199,8 @@ export function ModelSettingsModal({
     onClose();
   };
 
+  const activeId = customId.trim() || selectedId;
+  const activeIdentity = classifyModelIdentity(activeId);
   const activeMode = customId.trim() ? customMode : selectedMode;
 
   return (
@@ -212,336 +215,72 @@ export function ModelSettingsModal({
         className="w-full max-w-xl max-h-[90vh] flex flex-col rounded bg-panel border border-hairline overflow-hidden"
       >
         <header className="h-14 px-6 border-b border-hairline flex items-center justify-between gap-4 shrink-0">
-          <h2 className="text-[17px] font-semibold text-text">Model settings</h2>
+          <div className="min-w-0">
+            <h2 className="text-[16px] font-semibold text-text">Model & workspace settings</h2>
+            <p className="text-[11px] font-mono text-muted truncate">
+              Active: {activeId} ({activeIdentity.label})
+            </p>
+          </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="w-8 h-8 rounded inline-flex items-center justify-center text-muted hover:text-text hover:bg-raised transition-colors cursor-pointer"
+            className="w-8 h-8 rounded inline-flex items-center justify-center text-muted hover:text-text hover:bg-raised transition-colors cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </header>
 
-        <div className="flex-1 overflow-y-auto p-6 flex flex-col gap-5">
-          {(() => {
-            const activeId = customId.trim() || selectedId;
-            const identity = classifyModelIdentity(activeId);
-            return (
-              <div className="p-3 rounded-md bg-canvas border border-hairline space-y-1">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span className="font-mono text-text/90 truncate">{activeId}</span>
-                  <span className={`text-[11px] font-medium shrink-0 ${identity.isBlockedHere ? 'text-warning' : 'text-muted'}`}>
-                    {identity.label}
-                  </span>
-                </div>
-                <div className="text-[11px] text-muted">{identity.note}</div>
+        <div className="flex-1 overflow-y-auto divide-y divide-hairline">
+          {/* Submenu 1: Primary Orchestrator & Model Selection (Open by default) */}
+          <details open className="group">
+            <summary className="px-6 py-3.5 flex items-center justify-between gap-3 cursor-pointer select-none list-none hover:bg-raised/40 transition-colors">
+              <div className="flex items-center gap-2 min-w-0">
+                <ChevronRight className="w-4 h-4 text-muted transition-transform group-open:rotate-90 shrink-0" />
+                <span className="text-sm font-medium text-text">Orchestrator & models</span>
               </div>
-            );
-          })()}
-
-          <div className="p-3 rounded-md bg-canvas border border-hairline space-y-2.5">
-            <div className="flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <div className="text-xs font-medium text-text">
-                  Strength-based auto-routing & fallback
-                </div>
-                <div className="text-[11px] text-muted">
-                  Routes each agent by strength and falls back with exponential backoff on 429 or token limits.
-                </div>
-              </div>
-              <input
-                type="checkbox"
-                checked={autoRouteEnabled}
-                onChange={(e) => setAutoRouteEnabled(e.target.checked)}
-                aria-label="Enable auto-routing"
-                className="w-4 h-4 accent-agent-active shrink-0 cursor-pointer"
-              />
-            </div>
-            <div className="flex items-center justify-between gap-3 pt-2 border-t border-hairline">
-              <div className="min-w-0">
-                <div className="text-xs font-medium text-text">Free & open-source models only</div>
-                <div className="text-[11px] text-muted">
-                  Blocks paid models from selection and automatic fallback.
-                </div>
-              </div>
-              <input
-                type="checkbox"
-                checked={freeOnlyRouting}
-                onChange={(e) => setFreeOnlyRouting(e.target.checked)}
-                aria-label="Free and open-source models only"
-                className="w-4 h-4 accent-agent-active shrink-0 cursor-pointer"
-              />
-            </div>
-          </div>
-
-          <div className="flex flex-col gap-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-medium text-muted">Free & open-source models</span>
-              <div className="flex items-center gap-3 text-[11px]">
+              <div className="flex items-center gap-2.5 text-[11px] font-mono shrink-0">
                 <span className={isPresetConnected('google') ? 'text-success' : 'text-muted'}>
-                  Gemini: {isPresetConnected('google') ? 'Ready' : 'No key'}
+                  Gemini {isPresetConnected('google') ? 'Ready' : 'Unset'}
                 </span>
                 <span className={isPresetConnected('openrouter') ? 'text-success' : 'text-muted'}>
-                  OpenRouter: {isPresetConnected('openrouter') ? 'Ready' : 'No key'}
+                  OR {isPresetConnected('openrouter') ? 'Ready' : 'Unset'}
                 </span>
                 <span className={isPresetConnected('openai_compat') ? 'text-success' : 'text-muted'}>
-                  Local: {isPresetConnected('openai_compat') ? 'Connected' : 'Unset'}
+                  Local {isPresetConnected('openai_compat') ? 'Ready' : 'Unset'}
                 </span>
               </div>
-            </div>
-            <div className="border border-hairline rounded divide-y divide-hairline bg-canvas overflow-hidden">
-              {freePresets.map((preset) => {
-                const checked = !customId.trim() && selectedId === preset.id;
-                const connected = isPresetConnected(preset.provider);
-                const providerBadge =
-                  preset.provider === 'google'
-                    ? preset.id === 'gemini-helium'
-                      ? 'Default · Ready'
-                      : 'Gemini · Ready'
-                    : preset.provider === 'openrouter'
-                      ? connected
-                        ? 'OpenRouter · Ready'
-                        : `Set ${preset.requiresEnv}`
-                      : connected
-                        ? `Local${availability?.openaiCompatModel ? ` (${availability.openaiCompatModel})` : ''}`
-                        : `Set ${preset.requiresEnv}`;
-                return (
-                  <label
-                    key={preset.id}
-                    className={`px-4 py-2.5 flex items-center justify-between gap-3 cursor-pointer transition-colors ${
-                      checked ? 'bg-raised' : 'hover:bg-raised/70'
-                    }`}
-                  >
-                    <span className="flex items-center gap-3 min-w-0">
-                      <input
-                        type="radio"
-                        name="model"
-                        value={preset.id}
-                        checked={checked}
-                        onChange={() => {
-                          setCustomId('');
-                          setSelectedId(preset.id);
-                          setSelectedMode(preset.mode);
-                        }}
-                        className="w-4 h-4 accent-agent-active shrink-0"
-                      />
-                      <span className="min-w-0">
-                        <span className="block font-mono text-[13px] text-text truncate">
-                          {preset.id}
-                        </span>
-                        <span className="block text-[11px] text-muted truncate">
-                          {preset.strengths.join(', ')}
-                        </span>
-                      </span>
-                    </span>
-                    <span
-                      className={`text-[11px] font-medium shrink-0 ${
-                        connected ? 'text-success' : 'text-muted'
-                      }`}
-                    >
-                      {providerBadge}
-                    </span>
-                  </label>
-                );
-              })}
-            </div>
-          </div>
+            </summary>
 
-          <div className="p-3 rounded-md bg-canvas border border-hairline space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="min-w-0">
-                <div className="text-xs font-medium text-text">Live free model discovery</div>
-                <div className="text-[11px] text-muted">
-                  Queries OpenRouter public catalog and optional OPENAI_COMPAT_BASE_URL/models.
-                </div>
-              </div>
-              <button
-                type="button"
-                disabled={discoverBusy}
-                onClick={() => handleDiscoverModels(Boolean(discoveredAt))}
-                className="h-8 px-2.5 rounded-md bg-raised border border-hairline text-xs font-medium text-text hover:border-muted disabled:opacity-50 inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
-              >
-                <RefreshCw className={`w-3 h-3 ${discoverBusy ? 'animate-spin' : ''}`} />
-                <span>{discoverBusy ? 'Scanning...' : discoveredAt ? 'Refresh live list' : 'Discover live free models'}</span>
-              </button>
-            </div>
-            {discoverError && <p className="text-[11px] text-error">{discoverError}</p>}
-            {discoverWarnings.length > 0 && (
-              <div className="space-y-0.5 text-[11px] text-warning">
-                {discoverWarnings.map((w, idx) => (
-                  <p key={idx}>{w}</p>
-                ))}
-              </div>
-            )}
-            {discoveredAt && (
-              <div className="space-y-2">
-                <div className="text-[11px] text-muted">
-                  Found {discoveredOpenRouter.length} free OpenRouter model{discoveredOpenRouter.length === 1 ? '' : 's'}
-                  {discoveredCompat.length > 0
-                    ? ` and ${discoveredCompat.length} local model${discoveredCompat.length === 1 ? '' : 's'}`
-                    : ''}
-                  . Click one to select it.
-                </div>
-                {discoveredCompat.length > 0 && (
-                  <div className="border border-hairline rounded divide-y divide-hairline max-h-28 overflow-y-auto bg-panel/40">
-                    {discoveredCompat.map((m) => {
-                      const active = !customId.trim() && selectedId === 'local-openai-compat';
-                      return (
-                        <button
-                          key={`compat-${m.id}`}
-                          type="button"
-                          onClick={() => {
-                            setCustomId('');
-                            setSelectedId('local-openai-compat');
-                            setSelectedMode('model');
-                            setError(null);
-                          }}
-                          className={`w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left text-xs transition-colors cursor-pointer ${
-                            active ? 'bg-raised text-text' : 'hover:bg-raised/70 text-text'
-                          }`}
-                        >
-                          <span className="font-mono truncate">{m.id}</span>
-                          <span className="text-[11px] text-success shrink-0">Local</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-                {discoveredOpenRouter.length > 0 && (
-                  <div className="border border-hairline rounded divide-y divide-hairline max-h-40 overflow-y-auto bg-panel/40">
-                    {discoveredOpenRouter.map((m) => {
-                      const active = customId.trim() === m.id;
-                      return (
-                        <button
-                          key={`or-${m.id}`}
-                          type="button"
-                          onClick={() => {
-                            setCustomId(m.id);
-                            setCustomMode('model');
-                            setError(null);
-                          }}
-                          className={`w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left text-xs transition-colors cursor-pointer ${
-                            active ? 'bg-raised text-text' : 'hover:bg-raised/70 text-text'
-                          }`}
-                        >
-                          <span className="font-mono truncate">{m.id}</span>
-                          <span className="flex items-center gap-2 text-[11px] text-muted shrink-0 font-mono tabular-nums">
-                            {m.openWeight && <span className="font-sans text-text/80">Open-weight</span>}
-                            {m.contextLength > 0 && <span>{formatTokenCount(m.contextLength)}</span>}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
+            <div className="px-6 pb-5 pt-1 space-y-4">
+              {activeIdentity.isBlockedHere && (
+                <p className="text-xs text-warning">{activeIdentity.note}</p>
+              )}
 
-          <div className="p-3 rounded-md bg-canvas border border-hairline space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="min-w-0">
-                <div className="text-xs font-medium text-text">Verification & capability routing</div>
-                <div className="text-[11px] text-muted">
-                  Tests live inference and structured tool calling. Distinguishes tested vs estimated capabilities.
-                </div>
-              </div>
-              <button
-                type="button"
-                disabled={verifyBusy}
-                onClick={handleVerifyModels}
-                className="h-8 px-2.5 rounded-md bg-raised border border-hairline text-xs font-medium text-text hover:border-muted disabled:opacity-50 inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
-              >
-                <RefreshCw className={`w-3 h-3 ${verifyBusy ? 'animate-spin' : ''}`} />
-                <span>{verifyBusy ? 'Verifying...' : 'Verify active models'}</span>
-              </button>
-            </div>
-            {verifyError && <p className="text-[11px] text-error">{verifyError}</p>}
-            {routingModels.length > 0 && (
-              <div className="border border-hairline rounded divide-y divide-hairline max-h-40 overflow-y-auto bg-panel/40">
-                {routingModels
-                  .filter((m) => m.available || m.verification)
-                  .map((m) => {
-                    const v = m.verification;
-                    const c = v?.checks;
-                    const h = m.health;
-                    const tag = (s?: string) => (s === 'passed' ? 'ok' : s === 'failed' ? 'fail' : s === 'expired' ? 'exp' : '-');
-                    const statusText = m.quotaExhausted
-                      ? 'Quota exhausted'
-                      : v
-                        ? v.stale
-                          ? 'Expired'
-                          : v.inferenceOk && v.toolCallOk
-                            ? 'Verified'
-                            : v.inferenceOk
-                              ? 'Partial'
-                              : 'Failed'
-                        : 'Not tested';
-                    const cooldownLabel =
-                      m.cooldownRemainingSec >= 3600
-                        ? `${Math.round(m.cooldownRemainingSec / 3600)}h`
-                        : m.cooldownRemainingSec >= 60
-                          ? `${Math.round(m.cooldownRemainingSec / 60)}m`
-                          : `${m.cooldownRemainingSec}s`;
-                    return (
-                      <div
-                        key={`rt-${m.id}`}
-                        className="px-3 py-1.5 flex items-center justify-between gap-2 text-[11px]"
-                      >
-                        <div className="min-w-0">
-                          <div className="font-mono text-text/85 truncate">{m.id}</div>
-                          <div className="text-muted/75 truncate">
-                            {m.capabilitySource}
-                            {c ? ` · inf:${tag(c.inference)} str:${tag(c.streaming)} tool:${tag(c.structuredToolCall)} ex:${tag(c.toolExecution)} mr:${tag(c.multiRoundToolCall)} arg:${tag(c.invalidArgRecovery)} ctx:${tag(c.contextRetention)} err:${tag(c.errorRecovery)}` : ''}
-                            {v?.latencyBreakdown?.inferenceMs ? ` · ${v.latencyBreakdown.inferenceMs}ms` : ''}
-                            {h ? ` · ${h.successCount}/${h.successCount + h.failureCount} ok` : ''}
-                            {m.retired
-                              ? ' · retired'
-                              : m.quotaExhausted
-                                ? ` · daily quota (${cooldownLabel})`
-                                : m.cooldownRemainingSec > 0
-                                  ? ` · cooldown ${cooldownLabel}`
-                                  : ''}
-                          </div>
-                          {h?.quotaReason && (
-                            <div className="text-[10px] text-warning/90 truncate">{h.quotaReason}</div>
-                          )}
-                        </div>
-                        <span
-                          className={`font-medium shrink-0 ${
-                            m.quotaExhausted
-                              ? 'text-warning'
-                              : v && !v.stale && v.inferenceOk && v.toolCallOk
-                                ? 'text-success'
-                                : v && !v.inferenceOk
-                                  ? 'text-error'
-                                  : 'text-muted'
-                          }`}
-                        >
-                          {statusText}
-                        </span>
-                      </div>
-                    );
-                  })}
-              </div>
-            )}
-          </div>
-
-          {!freeOnlyRouting && (
-            <div className="flex flex-col gap-2">
-              <span className="text-xs font-medium text-muted">Paid key required</span>
-              <div className="border border-hairline rounded divide-y divide-hairline bg-canvas overflow-hidden">
-                {paidPresets.map((preset) => {
+              <div className="border border-hairline rounded divide-y divide-hairline bg-canvas overflow-hidden max-h-60 overflow-y-auto">
+                {freePresets.map((preset) => {
                   const checked = !customId.trim() && selectedId === preset.id;
+                  const connected = isPresetConnected(preset.provider);
+                  const providerBadge =
+                    preset.provider === 'google'
+                      ? preset.id === DEFAULT_MODEL_CONFIG.id
+                        ? 'Default | Ready'
+                        : 'Gemini | Ready'
+                      : preset.provider === 'openrouter'
+                        ? connected
+                          ? 'OpenRouter | Ready'
+                          : `Set ${preset.requiresEnv}`
+                        : connected
+                          ? `Local${availability?.openaiCompatModel ? ` (${availability.openaiCompatModel})` : ''}`
+                          : `Set ${preset.requiresEnv}`;
                   return (
                     <label
                       key={preset.id}
-                      className={`px-4 py-2.5 flex items-center justify-between gap-3 cursor-pointer transition-colors ${
+                      className={`px-3.5 py-2 flex items-center justify-between gap-3 cursor-pointer transition-colors ${
                         checked ? 'bg-raised' : 'hover:bg-raised/70'
                       }`}
                     >
-                      <span className="flex items-center gap-3 min-w-0">
+                      <span className="flex items-center gap-2.5 min-w-0">
                         <input
                           type="radio"
                           name="model"
@@ -552,272 +291,583 @@ export function ModelSettingsModal({
                             setSelectedId(preset.id);
                             setSelectedMode(preset.mode);
                           }}
-                          className="w-4 h-4 accent-agent-active shrink-0"
+                          className="w-3.5 h-3.5 accent-agent-active shrink-0"
                         />
-                        <span className="font-mono text-[13px] text-text truncate">
-                          {preset.id}
+                        <span className="min-w-0">
+                          <span className="block font-mono text-xs text-text truncate">
+                            {preset.id}
+                          </span>
+                          <span className="block text-[11px] text-muted truncate">
+                            {preset.strengths.join(', ')}
+                          </span>
                         </span>
                       </span>
-                      {preset.mode === 'agent' && (
-                        <span className="text-xs font-medium text-warning shrink-0">
-                          Disables custom sub-agents
-                        </span>
-                      )}
+                      <span
+                        className={`text-[11px] font-medium shrink-0 ${
+                          connected ? 'text-success' : 'text-muted'
+                        }`}
+                      >
+                        {providerBadge}
+                      </span>
                     </label>
                   );
                 })}
               </div>
-            </div>
-          )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="flex flex-col gap-1.5">
-              <label htmlFor="custom-model-id" className="text-xs font-medium text-text">
-                Custom model ID
-              </label>
-              <div className="flex gap-1.5">
-                <input
-                  id="custom-model-id"
-                  type="text"
-                  value={customId}
-                  onChange={(e) => setCustomId(e.target.value)}
-                  placeholder="e.g. gemini-helium-exp"
-                  className="min-w-0 flex-1 h-9 px-3 rounded bg-canvas border border-hairline font-mono text-xs text-text placeholder:text-muted focus:outline-none focus:border-focus-ring focus:ring-1 focus:ring-focus-ring"
-                />
-                {customId.trim() && (
-                  <select
-                    value={customMode}
-                    onChange={(e) => setCustomMode(e.target.value === 'agent' ? 'agent' : 'model')}
-                    aria-label="Custom engine mode"
-                    className="h-9 px-2 rounded bg-canvas border border-hairline text-xs text-text focus:outline-none focus:border-focus-ring"
-                  >
-                    <option value="model">Model</option>
-                    <option value="agent">Agent</option>
-                  </select>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="flex flex-col gap-1.5">
+                  <label htmlFor="custom-model-id" className="text-xs font-medium text-text">
+                    Custom model ID
+                  </label>
+                  <div className="flex gap-1.5">
+                    <input
+                      id="custom-model-id"
+                      type="text"
+                      value={customId}
+                      onChange={(e) => setCustomId(e.target.value)}
+                      placeholder="e.g. gemini-4-hydrogen"
+                      className="min-w-0 flex-1 h-8 px-2.5 rounded bg-canvas border border-hairline font-mono text-xs text-text placeholder:text-muted focus:outline-none focus:border-focus-ring focus:ring-1 focus:ring-focus-ring"
+                    />
+                    {customId.trim() && (
+                      <select
+                        value={customMode}
+                        onChange={(e) => setCustomMode(e.target.value === 'agent' ? 'agent' : 'model')}
+                        aria-label="Custom engine mode"
+                        className="h-8 px-2 rounded bg-canvas border border-hairline text-xs text-text focus:outline-none focus:border-focus-ring"
+                      >
+                        <option value="model">Model</option>
+                        <option value="agent">Agent</option>
+                      </select>
+                    )}
+                  </div>
+                  {error && <p className="text-xs text-error">{error}</p>}
+                </div>
+
+                {activeMode === 'model' && (
+                  <div className="flex flex-col gap-1.5">
+                    <span className="text-xs font-medium text-text">Reasoning budget</span>
+                    <div
+                      role="radiogroup"
+                      aria-label="Reasoning level"
+                      className="grid grid-cols-6 p-0.5 bg-canvas border border-hairline rounded h-8"
+                    >
+                      {THINKING_OPTIONS.map((opt) => {
+                        const active = thinkingLevel === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => setThinkingLevel(opt.value)}
+                            className={`rounded-[4px] text-[11px] font-medium transition-colors cursor-pointer ${
+                              active ? 'bg-raised text-text' : 'text-muted hover:text-text'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                 )}
               </div>
-              {error && <p className="text-xs text-error">{error}</p>}
-            </div>
 
-            {activeMode === 'model' && (
-              <div className="flex flex-col gap-1.5">
-                <span className="text-xs font-medium text-text">Reasoning</span>
+              <details className="rounded border border-hairline bg-canvas">
+                <summary className="px-3 py-2 text-xs font-medium text-text cursor-pointer select-none flex items-center justify-between">
+                  <span>Routing hierarchy & tier filters</span>
+                  <span className="text-[11px] font-mono text-muted">
+                    {autoRouteEnabled ? 'Auto' : 'Manual'} | {freeOnlyRouting ? 'Free tier' : 'All tiers'}
+                  </span>
+                </summary>
+                <div className="px-3 pb-3 pt-2 border-t border-hairline space-y-2.5 text-xs">
+                  <div className="text-[11px] text-muted leading-relaxed">
+                    Default: <span className="font-mono text-text">gemini-4-hydrogen</span> handles matching tasks; complex tasks escalate to <span className="font-mono text-text">gemini-helium</span> then ordered fallbacks ({ORCHESTRATION_MODEL_ORDER.slice(2, 5).join(', ')}).
+                  </div>
+                  <label className="flex items-center justify-between gap-3 cursor-pointer">
+                    <span className="text-text">Auto-routing & complexity escalation</span>
+                    <input
+                      type="checkbox"
+                      checked={autoRouteEnabled}
+                      onChange={(e) => setAutoRouteEnabled(e.target.checked)}
+                      aria-label="Enable auto-routing"
+                      className="w-4 h-4 accent-agent-active cursor-pointer"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between gap-3 cursor-pointer">
+                    <span className="text-text">Free & default orchestrator models only</span>
+                    <input
+                      type="checkbox"
+                      checked={freeOnlyRouting}
+                      onChange={(e) => setFreeOnlyRouting(e.target.checked)}
+                      aria-label="Free and open-source models only"
+                      className="w-4 h-4 accent-agent-active cursor-pointer"
+                    />
+                  </label>
+                  {!freeOnlyRouting && (
+                    <div className="pt-2 border-t border-hairline space-y-1">
+                      <span className="text-[11px] text-muted">Paid escalation models</span>
+                      <div className="border border-hairline rounded divide-y divide-hairline bg-panel">
+                        {paidPresets.map((preset) => {
+                          const checked = !customId.trim() && selectedId === preset.id;
+                          return (
+                            <label
+                              key={preset.id}
+                              className="px-3 py-1.5 flex items-center justify-between gap-2 cursor-pointer hover:bg-raised/70"
+                            >
+                              <span className="flex items-center gap-2 min-w-0">
+                                <input
+                                  type="radio"
+                                  name="model"
+                                  value={preset.id}
+                                  checked={checked}
+                                  onChange={() => {
+                                    setCustomId('');
+                                    setSelectedId(preset.id);
+                                    setSelectedMode(preset.mode);
+                                  }}
+                                  className="w-3.5 h-3.5 accent-agent-active"
+                                />
+                                <span className="font-mono text-xs text-text truncate">{preset.id}</span>
+                              </span>
+                              <span className="text-[11px] text-muted shrink-0">
+                                {preset.mode === 'agent' ? 'Agent' : 'Paid'}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </details>
+            </div>
+          </details>
+
+          {/* Submenu 2: Token Usage Bank (AI Studio + Antigravity + Gemini App) */}
+          <details className="group">
+            <summary className="px-6 py-3.5 flex items-center justify-between gap-3 cursor-pointer select-none list-none hover:bg-raised/40 transition-colors">
+              <div className="flex items-center gap-2 min-w-0">
+                <ChevronRight className="w-4 h-4 text-muted transition-transform group-open:rotate-90 shrink-0" />
+                <span className="text-sm font-medium text-text">Token usage bank</span>
+              </div>
+              <span className="text-[11px] font-mono tabular-nums text-muted shrink-0">
+                {formatCount(usageSummary.mergedRequests)}/{formatCount(usageSummary.mergedRequestLimit)} req | {formatTokenCount(usageSummary.mergedTokens)} tok
+              </span>
+            </summary>
+
+            <div className="px-6 pb-5 pt-1 space-y-3">
+              <p className="text-xs text-muted">
+                Tracks AI Studio daily, Antigravity weekly, and Gemini App daily token quotas together.
+              </p>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs font-mono tabular-nums">
+                <div className="p-2.5 rounded bg-canvas border border-hairline space-y-1.5">
+                  <div className="flex justify-between gap-1">
+                    <span className="text-text font-sans font-medium truncate">AI Studio</span>
+                    <span className="text-muted">
+                      {formatCount(usageSummary.aiStudioRequests)}/{formatCount(quotaConfig.aiStudioDailyRequests)}
+                    </span>
+                  </div>
+                  <div className="h-1.5 rounded bg-panel overflow-hidden">
+                    <div
+                      className="h-full bg-agent-active"
+                      style={{
+                        width: `${Math.min(100, (usageSummary.aiStudioRequests / Math.max(1, quotaConfig.aiStudioDailyRequests)) * 100)}%`,
+                      }}
+                    />
+                  </div>
+                  <div className="text-[11px] text-muted">
+                    {formatTokenCount(usageSummary.aiStudioTokens)} / {formatTokenCount(quotaConfig.aiStudioDailyTokens)}
+                  </div>
+                </div>
+
+                <div className="p-2.5 rounded bg-canvas border border-hairline space-y-1.5">
+                  <div className="flex justify-between gap-1">
+                    <span className="text-text font-sans font-medium truncate">Antigravity</span>
+                    <span className="text-muted">
+                      {formatCount(usageSummary.antigravityRequests)}/{formatCount(quotaConfig.antigravityWeeklyRequests)}
+                    </span>
+                  </div>
+                  <div className="h-1.5 rounded bg-panel overflow-hidden">
+                    <div
+                      className="h-full bg-warning"
+                      style={{
+                        width: `${Math.min(100, (usageSummary.antigravityRequests / Math.max(1, quotaConfig.antigravityWeeklyRequests)) * 100)}%`,
+                      }}
+                    />
+                  </div>
+                  <div className="text-[11px] text-muted">
+                    {formatTokenCount(usageSummary.antigravityTokens)} / {formatTokenCount(quotaConfig.antigravityWeeklyTokens)}
+                  </div>
+                </div>
+
+                <div className="p-2.5 rounded bg-canvas border border-hairline space-y-1.5">
+                  <div className="flex justify-between gap-1">
+                    <span className="text-text font-sans font-medium truncate">Gemini App</span>
+                    <span className="text-muted">
+                      {formatCount(usageSummary.geminiAppRequests)}/{formatCount(quotaConfig.geminiAppDailyRequests)}
+                    </span>
+                  </div>
+                  <div className="h-1.5 rounded bg-panel overflow-hidden">
+                    <div
+                      className="h-full bg-success"
+                      style={{
+                        width: `${Math.min(100, (usageSummary.geminiAppRequests / Math.max(1, quotaConfig.geminiAppDailyRequests)) * 100)}%`,
+                      }}
+                    />
+                  </div>
+                  <div className="text-[11px] text-muted">
+                    {formatTokenCount(usageSummary.geminiAppTokens)} / {formatTokenCount(quotaConfig.geminiAppDailyTokens)}
+                  </div>
+                </div>
+              </div>
+
+              {onQuotaConfigChange && (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+                  <label className="flex flex-col gap-1">
+                    <span className="text-muted">AI Studio cap</span>
+                    <input
+                      type="number"
+                      min={10}
+                      value={quotaConfig.aiStudioDailyRequests}
+                      onChange={(e) =>
+                        onQuotaConfigChange({
+                          ...quotaConfig,
+                          aiStudioDailyRequests: Math.max(10, Number(e.target.value) || 1000),
+                        })
+                      }
+                      className="h-8 px-2 rounded bg-canvas border border-hairline font-mono text-text"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-muted">Antigravity cap</span>
+                    <input
+                      type="number"
+                      min={10}
+                      value={quotaConfig.antigravityWeeklyRequests}
+                      onChange={(e) =>
+                        onQuotaConfigChange({
+                          ...quotaConfig,
+                          antigravityWeeklyRequests: Math.max(10, Number(e.target.value) || 250),
+                        })
+                      }
+                      className="h-8 px-2 rounded bg-canvas border border-hairline font-mono text-text"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-muted">Gemini App cap</span>
+                    <input
+                      type="number"
+                      min={10}
+                      value={quotaConfig.geminiAppDailyRequests}
+                      onChange={(e) =>
+                        onQuotaConfigChange({
+                          ...quotaConfig,
+                          geminiAppDailyRequests: Math.max(10, Number(e.target.value) || 500),
+                        })
+                      }
+                      className="h-8 px-2 rounded bg-canvas border border-hairline font-mono text-text"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-muted">Gemini App ext tok</span>
+                    <input
+                      type="number"
+                      min={0}
+                      step={1000}
+                      value={quotaConfig.geminiAppExternalTokens}
+                      onChange={(e) =>
+                        onQuotaConfigChange({
+                          ...quotaConfig,
+                          geminiAppExternalTokens: Math.max(0, Number(e.target.value) || 0),
+                        })
+                      }
+                      className="h-8 px-2 rounded bg-canvas border border-hairline font-mono text-text"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-muted">AG ext req</span>
+                    <input
+                      type="number"
+                      min={0}
+                      value={quotaConfig.antigravityExternalRequests}
+                      onChange={(e) =>
+                        onQuotaConfigChange({
+                          ...quotaConfig,
+                          antigravityExternalRequests: Math.max(0, Number(e.target.value) || 0),
+                        })
+                      }
+                      className="h-8 px-2 rounded bg-canvas border border-hairline font-mono text-text"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-muted">AG ext tok</span>
+                    <input
+                      type="number"
+                      min={0}
+                      step={1000}
+                      value={quotaConfig.antigravityExternalTokens}
+                      onChange={(e) =>
+                        onQuotaConfigChange({
+                          ...quotaConfig,
+                          antigravityExternalTokens: Math.max(0, Number(e.target.value) || 0),
+                        })
+                      }
+                      className="h-8 px-2 rounded bg-canvas border border-hairline font-mono text-text"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-muted">Gemini App ext req</span>
+                    <input
+                      type="number"
+                      min={0}
+                      value={quotaConfig.geminiAppExternalRequests}
+                      onChange={(e) =>
+                        onQuotaConfigChange({
+                          ...quotaConfig,
+                          geminiAppExternalRequests: Math.max(0, Number(e.target.value) || 0),
+                        })
+                      }
+                      className="h-8 px-2 rounded bg-canvas border border-hairline font-mono text-text"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-muted">Gemini App tok cap</span>
+                    <input
+                      type="number"
+                      min={1000}
+                      step={50000}
+                      value={quotaConfig.geminiAppDailyTokens}
+                      onChange={(e) =>
+                        onQuotaConfigChange({
+                          ...quotaConfig,
+                          geminiAppDailyTokens: Math.max(1000, Number(e.target.value) || 1_500_000),
+                        })
+                      }
+                      className="h-8 px-2 rounded bg-canvas border border-hairline font-mono text-text"
+                    />
+                  </label>
+                </div>
+              )}
+            </div>
+          </details>
+
+          {/* Submenu 3: Discovery & Verification */}
+          <details className="group">
+            <summary className="px-6 py-3.5 flex items-center justify-between gap-3 cursor-pointer select-none list-none hover:bg-raised/40 transition-colors">
+              <div className="flex items-center gap-2 min-w-0">
+                <ChevronRight className="w-4 h-4 text-muted transition-transform group-open:rotate-90 shrink-0" />
+                <span className="text-sm font-medium text-text">Discovery & verification</span>
+              </div>
+              <span className="text-[11px] font-mono tabular-nums text-muted shrink-0">
+                {formatCount(routingModels.filter((m) => m.available).length)} ready
+              </span>
+            </summary>
+
+            <div className="px-6 pb-5 pt-1 space-y-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={discoverBusy}
+                  onClick={() => handleDiscoverModels(Boolean(discoveredAt))}
+                  className="h-8 px-3 rounded bg-raised border border-hairline text-xs font-medium text-text hover:border-muted disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3 h-3 ${discoverBusy ? 'animate-spin' : ''}`} />
+                  <span>{discoverBusy ? 'Scanning...' : discoveredAt ? 'Refresh live catalog' : 'Discover free models'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={verifyBusy}
+                  onClick={handleVerifyModels}
+                  className="h-8 px-3 rounded bg-raised border border-hairline text-xs font-medium text-text hover:border-muted disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3 h-3 ${verifyBusy ? 'animate-spin' : ''}`} />
+                  <span>{verifyBusy ? 'Verifying...' : 'Verify active models'}</span>
+                </button>
+              </div>
+
+              {discoverError && <p className="text-xs text-error">{discoverError}</p>}
+              {verifyError && <p className="text-xs text-error">{verifyError}</p>}
+              {discoverWarnings.map((w, idx) => (
+                <p key={idx} className="text-[11px] text-warning">{w}</p>
+              ))}
+
+              {discoveredAt && (discoveredOpenRouter.length > 0 || discoveredCompat.length > 0) && (
+                <div className="border border-hairline rounded divide-y divide-hairline max-h-40 overflow-y-auto bg-canvas">
+                  {discoveredCompat.map((m) => (
+                    <button
+                      key={`compat-${m.id}`}
+                      type="button"
+                      onClick={() => {
+                        setCustomId('');
+                        setSelectedId('local-openai-compat');
+                        setSelectedMode('model');
+                      }}
+                      className="w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left text-xs hover:bg-raised/70 cursor-pointer"
+                    >
+                      <span className="font-mono text-text truncate">{m.id}</span>
+                      <span className="text-[11px] text-success shrink-0">Local</span>
+                    </button>
+                  ))}
+                  {discoveredOpenRouter.map((m) => (
+                    <button
+                      key={`or-${m.id}`}
+                      type="button"
+                      onClick={() => {
+                        setCustomId(m.id);
+                        setCustomMode('model');
+                      }}
+                      className="w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left text-xs hover:bg-raised/70 cursor-pointer"
+                    >
+                      <span className="font-mono text-text truncate">{m.id}</span>
+                      <span className="text-[11px] text-muted font-mono tabular-nums shrink-0">
+                        {m.contextLength > 0 ? formatTokenCount(m.contextLength) : 'OpenRouter'}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {routingModels.length > 0 && (
+                <div className="border border-hairline rounded divide-y divide-hairline max-h-44 overflow-y-auto bg-canvas">
+                  {routingModels
+                    .filter((m) => m.available || m.verification)
+                    .map((m) => {
+                      const v = m.verification;
+                      const h = m.health;
+                      const statusText = m.quotaExhausted
+                        ? 'Quota exhausted'
+                        : v
+                          ? v.stale
+                            ? 'Expired'
+                            : v.inferenceOk && v.toolCallOk
+                              ? 'Verified'
+                              : v.inferenceOk
+                                ? 'Partial'
+                                : 'Failed'
+                          : 'Untested';
+                      return (
+                        <div
+                          key={`rt-${m.id}`}
+                          className="px-3 py-2 flex items-center justify-between gap-2 text-[11px] tabular-nums"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-mono text-text truncate">{m.id}</div>
+                            <div className="text-muted flex flex-wrap items-center gap-2">
+                              <span>{m.capabilitySource}</span>
+                              {v?.latencyBreakdown?.inferenceMs && (
+                                <span className="font-mono">{formatCount(v.latencyBreakdown.inferenceMs)}ms</span>
+                              )}
+                              {h && (
+                                <span className="font-mono">
+                                  {formatCount(h.successCount)}/{formatCount(h.successCount + h.failureCount)} ok
+                                </span>
+                              )}
+                              {m.retired && <span className="text-error">retired</span>}
+                            </div>
+                          </div>
+                          <span
+                            className={`font-medium shrink-0 ${
+                              m.quotaExhausted
+                                ? 'text-warning'
+                                : v && !v.stale && v.inferenceOk && v.toolCallOk
+                                  ? 'text-success'
+                                  : v && !v.inferenceOk
+                                    ? 'text-error'
+                                    : 'text-muted'
+                            }`}
+                          >
+                            {statusText}
+                          </span>
+                        </div>
+                      );
+                    })}
+                </div>
+              )}
+            </div>
+          </details>
+
+          {/* Submenu 4: Appearance, Backup & PWA */}
+          <details className="group">
+            <summary className="px-6 py-3.5 flex items-center justify-between gap-3 cursor-pointer select-none list-none hover:bg-raised/40 transition-colors">
+              <div className="flex items-center gap-2 min-w-0">
+                <ChevronRight className="w-4 h-4 text-muted transition-transform group-open:rotate-90 shrink-0" />
+                <span className="text-sm font-medium text-text">Appearance & backup</span>
+              </div>
+              <span className="text-[11px] text-muted shrink-0 capitalize">{theme}</span>
+            </summary>
+
+            <div className="px-6 pb-5 pt-1 space-y-4">
+              <div className="flex items-center justify-between gap-4">
+                <div className="flex flex-col">
+                  <span className="text-xs font-medium text-text">Appearance</span>
+                  <span className="text-[11px] text-muted">
+                    Code editor stays dark in both themes
+                  </span>
+                </div>
                 <div
                   role="radiogroup"
-                  aria-label="Reasoning level"
-                  className="grid grid-cols-6 p-0.5 bg-canvas border border-hairline rounded h-9"
+                  aria-label="Appearance theme"
+                  className="inline-flex items-center p-0.5 bg-canvas border border-hairline rounded h-8 shrink-0"
                 >
-                  {THINKING_OPTIONS.map((opt) => {
-                    const active = thinkingLevel === opt.value;
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        onClick={() => setThinkingLevel(opt.value)}
-                        className={`rounded-[4px] text-[11px] font-medium transition-colors cursor-pointer ${
-                          active ? 'bg-raised text-text' : 'text-muted hover:text-text'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
+                  <button
+                    type="button"
+                    onClick={() => onThemeChange('dark')}
+                    className={`h-full px-2.5 rounded-[4px] text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                      theme === 'dark' ? 'bg-raised text-text' : 'text-muted hover:text-text'
+                    }`}
+                  >
+                    <Moon className="w-3.5 h-3.5" />
+                    <span>Dark</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onThemeChange('light')}
+                    className={`h-full px-2.5 rounded-[4px] text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                      theme === 'light' ? 'bg-raised text-text' : 'text-muted hover:text-text'
+                    }`}
+                  >
+                    <Sun className="w-3.5 h-3.5" />
+                    <span>Light</span>
+                  </button>
                 </div>
               </div>
-            )}
-          </div>
 
-          <div className="pt-4 border-t border-hairline flex items-center justify-between gap-4">
-            <div className="flex flex-col">
-              <span className="text-sm text-text">Appearance</span>
-              <span className="text-xs text-muted">
-                Code editor stays black in both themes
-              </span>
-            </div>
-            <div
-              role="radiogroup"
-              aria-label="Appearance theme"
-              className="inline-flex items-center p-0.5 bg-canvas border border-hairline rounded h-9 shrink-0"
-            >
-              <button
-                type="button"
-                onClick={() => onThemeChange('dark')}
-                className={`h-full px-3 rounded-[4px] text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-                  theme === 'dark' ? 'bg-raised text-text' : 'text-muted hover:text-text'
-                }`}
-              >
-                <Moon className="w-3.5 h-3.5" />
-                <span>Dark</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onThemeChange('light')}
-                className={`h-full px-3 rounded-[4px] text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-                  theme === 'light' ? 'bg-raised text-text' : 'text-muted hover:text-text'
-                }`}
-              >
-                <Sun className="w-3.5 h-3.5" />
-                <span>Light</span>
-              </button>
-            </div>
-          </div>
-
-          <div className="pt-4 border-t border-hairline space-y-3">
-            <div className="flex flex-col">
-              <span className="text-sm text-text">Usage limits (AI Studio daily + Antigravity weekly)</span>
-              <span className="text-xs text-muted">
-                Tracks real API calls stored in IndexedDB. Enter your external Antigravity weekly usage offset to merge totals.
-              </span>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs font-mono tabular-nums">
-              <div className="p-3 rounded-md bg-canvas border border-hairline space-y-1.5">
-                <div className="flex justify-between">
-                  <span className="text-text font-sans font-medium">AI Studio daily</span>
-                  <span className="text-muted">
-                    {usageSummary.aiStudioRequests}/{quotaConfig.aiStudioDailyRequests}
+              <div className="flex items-center justify-between gap-4 pt-3 border-t border-hairline">
+                <div className="flex flex-col">
+                  <span className="text-xs font-medium text-text">Workspace backup (JSON)</span>
+                  <span className="text-[11px] text-muted">
+                    Export or restore files, agents, personas, skills, diffs, and usage
                   </span>
                 </div>
-                <div className="h-1.5 rounded bg-panel overflow-hidden">
-                  <div
-                    className="h-full bg-agent-active"
-                    style={{
-                      width: `${Math.min(100, (usageSummary.aiStudioRequests / Math.max(1, quotaConfig.aiStudioDailyRequests)) * 100)}%`,
-                    }}
-                  />
-                </div>
-                <div className="text-[11px] text-muted">
-                  {formatTokenCount(usageSummary.aiStudioTokens)} / {formatTokenCount(quotaConfig.aiStudioDailyTokens)} tok
-                </div>
-              </div>
-              <div className="p-3 rounded-md bg-canvas border border-hairline space-y-1.5">
-                <div className="flex justify-between">
-                  <span className="text-text font-sans font-medium">Antigravity weekly</span>
-                  <span className="text-muted">
-                    {usageSummary.antigravityRequests}/{quotaConfig.antigravityWeeklyRequests}
-                  </span>
-                </div>
-                <div className="h-1.5 rounded bg-panel overflow-hidden">
-                  <div
-                    className="h-full bg-warning"
-                    style={{
-                      width: `${Math.min(100, (usageSummary.antigravityRequests / Math.max(1, quotaConfig.antigravityWeeklyRequests)) * 100)}%`,
-                    }}
-                  />
-                </div>
-                <div className="text-[11px] text-muted">
-                  {formatTokenCount(usageSummary.antigravityTokens)} / {formatTokenCount(quotaConfig.antigravityWeeklyTokens)} tok
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={onExportBundle}
+                    className="h-8 px-2.5 rounded bg-raised border border-hairline text-text text-xs font-medium inline-flex items-center gap-1.5 hover:border-muted transition-colors cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Export</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onImportBundleClick}
+                    className="h-8 px-2.5 rounded bg-raised border border-hairline text-text text-xs font-medium inline-flex items-center gap-1.5 hover:border-muted transition-colors cursor-pointer"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>Import</span>
+                  </button>
                 </div>
               </div>
-            </div>
-            <div className="flex items-center justify-between text-xs font-mono tabular-nums px-1">
-              <span className="text-muted">Merged total</span>
-              <span className="text-text">
-                {usageSummary.mergedRequests}/{usageSummary.mergedRequestLimit} req · {formatTokenCount(usageSummary.mergedTokens)} tok
-              </span>
-            </div>
-            {onQuotaConfigChange && (
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
-                <label className="flex flex-col gap-1">
-                  <span className="text-muted">Daily req cap</span>
-                  <input
-                    type="number"
-                    min={10}
-                    value={quotaConfig.aiStudioDailyRequests}
-                    onChange={(e) =>
-                      onQuotaConfigChange({
-                        ...quotaConfig,
-                        aiStudioDailyRequests: Math.max(10, Number(e.target.value) || 1000),
-                      })
-                    }
-                    className="h-8 px-2 rounded-md bg-canvas border border-hairline font-mono text-text"
-                  />
-                </label>
-                <label className="flex flex-col gap-1">
-                  <span className="text-muted">Weekly req cap</span>
-                  <input
-                    type="number"
-                    min={10}
-                    value={quotaConfig.antigravityWeeklyRequests}
-                    onChange={(e) =>
-                      onQuotaConfigChange({
-                        ...quotaConfig,
-                        antigravityWeeklyRequests: Math.max(10, Number(e.target.value) || 250),
-                      })
-                    }
-                    className="h-8 px-2 rounded-md bg-canvas border border-hairline font-mono text-text"
-                  />
-                </label>
-                <label className="flex flex-col gap-1">
-                  <span className="text-muted">AG ext req</span>
-                  <input
-                    type="number"
-                    min={0}
-                    value={quotaConfig.antigravityExternalRequests}
-                    onChange={(e) =>
-                      onQuotaConfigChange({
-                        ...quotaConfig,
-                        antigravityExternalRequests: Math.max(0, Number(e.target.value) || 0),
-                      })
-                    }
-                    className="h-8 px-2 rounded-md bg-canvas border border-hairline font-mono text-text"
-                  />
-                </label>
-                <label className="flex flex-col gap-1">
-                  <span className="text-muted">AG ext tok</span>
-                  <input
-                    type="number"
-                    min={0}
-                    step={1000}
-                    value={quotaConfig.antigravityExternalTokens}
-                    onChange={(e) =>
-                      onQuotaConfigChange({
-                        ...quotaConfig,
-                        antigravityExternalTokens: Math.max(0, Number(e.target.value) || 0),
-                      })
-                    }
-                    className="h-8 px-2 rounded-md bg-canvas border border-hairline font-mono text-text"
-                  />
-                </label>
-              </div>
-            )}
-          </div>
 
-          <div className="pt-4 border-t border-hairline flex items-center justify-between gap-4">
-            <div className="flex flex-col">
-              <span className="text-sm text-text">Workspace backup</span>
-              <span className="text-xs text-muted">
-                Export or restore files, Shadow 5, personas, skills, diffs, and usage as JSON
-              </span>
+              <div className="flex items-center justify-between gap-4 pt-3 border-t border-hairline">
+                <div className="flex flex-col">
+                  <span className="text-xs font-medium text-text">Installable web app</span>
+                  <span className="text-[11px] text-muted">Run IKECodespace as a standalone window</span>
+                </div>
+                <PWAInstallButton />
+              </div>
             </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={onExportBundle}
-                className="h-8 px-2.5 rounded-md bg-raised border border-hairline text-text text-xs font-medium inline-flex items-center gap-1.5 hover:border-muted transition-colors cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>Export</span>
-              </button>
-              <button
-                type="button"
-                onClick={onImportBundleClick}
-                className="h-8 px-2.5 rounded-md bg-raised border border-hairline text-text text-xs font-medium inline-flex items-center gap-1.5 hover:border-muted transition-colors cursor-pointer"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                <span>Import</span>
-              </button>
-            </div>
-          </div>
-
-          <div className="pt-4 border-t border-hairline flex items-center justify-between gap-4">
-            <div className="flex flex-col">
-              <span className="text-sm text-text">Installable web app</span>
-              <span className="text-xs text-muted">
-                Run IKECodespace as a standalone window
-              </span>
-            </div>
-            <PWAInstallButton />
-          </div>
+          </details>
         </div>
 
         <footer className="px-6 py-3.5 bg-canvas border-t border-hairline flex items-center justify-between gap-3 shrink-0">
@@ -826,7 +876,7 @@ export function ModelSettingsModal({
             onClick={handleReset}
             className="h-9 px-3 rounded text-xs font-medium text-muted hover:text-text hover:bg-raised transition-colors cursor-pointer"
           >
-            Reset to Helium
+            Reset to Hydrogen
           </button>
           <div className="flex items-center gap-2">
             <button

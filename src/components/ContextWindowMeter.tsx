@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { UsageQuotaConfig, UsageRecord } from '../types';
 import {
   computeUsageSummary,
+  formatCount,
   formatTokenCount,
   getModelContextWindow,
 } from '../utils/workspace';
@@ -54,20 +55,19 @@ export function ContextWindowMeter({
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        title={`Context window: ${used.toLocaleString()} / ${limit.toLocaleString()} tokens`}
-        className="max-w-full inline-flex items-center gap-1.5 text-[11px] font-mono text-muted/80 hover:text-text/90 transition-colors whitespace-nowrap overflow-hidden cursor-pointer tabular-nums"
+        title={`Context window: ${formatCount(used)} / ${formatCount(limit)} tokens`}
+        className="max-w-full inline-flex items-center gap-2 text-[11px] font-mono text-muted/85 hover:text-text transition-colors whitespace-nowrap overflow-hidden cursor-pointer tabular-nums"
       >
-        <span className="truncate max-w-[110px] text-text/75">{modelId}</span>
-        <span aria-hidden="true" className="text-muted/50 shrink-0">·</span>
-        <span className="truncate shrink-0">
-          {formatTokenCount(used)}/{formatTokenCount(limit)}
+        <span className="truncate max-w-[125px] text-text/80">{modelId}</span>
+        <span className="truncate shrink-0 text-muted">
+          {formatTokenCount(used)} / {formatTokenCount(limit)}
         </span>
       </button>
 
       {open && (
         <div
           style={{ boxShadow: 'var(--modal-shadow)' }}
-          className="absolute bottom-8 left-0 z-40 w-[280px] rounded-md border border-hairline bg-panel p-3 text-xs space-y-3"
+          className="absolute bottom-8 left-0 z-40 w-[290px] rounded-md border border-hairline bg-panel p-3 text-xs space-y-3"
         >
           <div className="space-y-1.5">
             <div className="flex items-center justify-between font-mono text-[11px] tabular-nums">
@@ -90,20 +90,26 @@ export function ContextWindowMeter({
           </div>
 
           <div className="pt-2 border-t border-hairline space-y-1 text-[11px] font-mono text-muted tabular-nums">
-            <div className="text-text font-sans font-medium">Quota summary</div>
+            <div className="text-text font-sans font-medium">Token usage bank</div>
             <div className="flex justify-between">
               <span>AI Studio daily</span>
               <span>
-                {summary.aiStudioRequests}/{quotaConfig.aiStudioDailyRequests} req
+                {formatCount(summary.aiStudioRequests)}/{formatCount(quotaConfig.aiStudioDailyRequests)} req
               </span>
             </div>
             <div className="flex justify-between">
               <span>Antigravity weekly</span>
               <span>
-                {summary.antigravityRequests}/{quotaConfig.antigravityWeeklyRequests} req
+                {formatCount(summary.antigravityRequests)}/{formatCount(quotaConfig.antigravityWeeklyRequests)} req
               </span>
             </div>
-            <div className="flex justify-between text-text">
+            <div className="flex justify-between">
+              <span>Gemini App daily</span>
+              <span>
+                {formatCount(summary.geminiAppRequests)}/{formatCount(quotaConfig.geminiAppDailyRequests)} req
+              </span>
+            </div>
+            <div className="flex justify-between text-text pt-0.5 border-t border-hairline/60">
               <span>Merged</span>
               <span>
                 {formatTokenCount(summary.mergedTokens)} / {formatTokenCount(summary.mergedTokenLimit)}
@@ -119,7 +125,7 @@ export function ContextWindowMeter({
             }}
             className="w-full h-7 rounded-md bg-raised border border-hairline text-[11px] font-medium text-text hover:border-muted cursor-pointer"
           >
-            Model, quotas & sync settings
+            Model & usage settings
           </button>
         </div>
       )}
